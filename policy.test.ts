@@ -70,6 +70,27 @@ test("checks authority-bearing launch options inside options as well as at the t
 	}
 });
 
+test("permits only explicit non-priority and no-gate values for guarded launches", () => {
+	const policy = { readOnlySubagents: new Set(["reviewer"]) };
+	const child = { agent: "reviewer", task: "Review docs" };
+	const batch = { workflow: "parallel", args: { tasks: [child, child] } };
+	const acceptance = { level: "none", reason: "Read-only prose review" };
+	for (const launch of [child, batch]) {
+		for (const wrap of [(fields: object) => fields, (fields: object) => ({ options: fields })]) {
+			assert.equal(guardedToolBlockReason("subagent", { ...launch, ...wrap({ fast: false, acceptance }) }, policy), undefined);
+			for (const fast of [true, "false", null]) {
+				assert.match(guardedToolBlockReason("subagent", { ...launch, ...wrap({ fast }) }, policy) ?? "", /fast/i);
+			}
+			for (const value of [false, "none", { level: "none" }, { ...acceptance, reason: " " }, { ...acceptance, verify: [] }, { ...acceptance, review: {} }, { ...acceptance, level: "verified" }]) {
+				assert.match(guardedToolBlockReason("subagent", { ...launch, ...wrap({ acceptance: value }) }, policy) ?? "", /host gate/i);
+			}
+		}
+	}
+	assert.match(guardedToolBlockReason("subagent", { ...batch, args: { tasks: [child, { ...child, fast: false }] } }, policy) ?? "", /Parallel child 2:.*fast/);
+	assert.match(guardedToolBlockReason("subagent", { ...child, fast: false, options: { fast: true } }, policy) ?? "", /fast/i);
+	assert.match(guardedToolBlockReason("subagent", { ...child, agent: "scout", options: { fast: false, acceptance } }, policy) ?? "", /not verified read-only/i);
+});
+
 test("permits a parallel batch only when every child is verified read-only", () => {
 	const options = { readOnlySubagents: new Set(["reviewer", "claude-code"]) };
 	const batch = (...tasks: unknown[]) => ({ workflow: "parallel", args: { tasks } });

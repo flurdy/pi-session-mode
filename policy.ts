@@ -116,6 +116,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const READ_ONLY_EXECUTION_FIELDS = new Set([
 	"context", "timeoutMs", "maxRuntimeMs", "toolTimeoutMs", "checkpointBeforeDeadlineMs",
 	"toolBudget", "usageBudget", "maxOutput", "includeProgress", "artifacts", "chatProgress",
+	"fast", "acceptance",
 ]);
 const READ_ONLY_LAUNCH_FIELDS = new Set(["agent", "task", "workflow", "args", "async", "model", "label", "options", ...READ_ONLY_EXECUTION_FIELDS]);
 const READ_ONLY_PARALLEL_CHILD_FIELDS = new Set(["agent", "task", "model", "label"]);
@@ -123,7 +124,8 @@ const LAUNCH_FIELD_REASONS = new Map([
 	["cwd", "Alternate cwd is not allowed."],
 	["agentScope", "Alternate agent scope is not allowed."],
 	["gate", "Host gate commands are not allowed."],
-	["acceptance", "Host gate commands are not allowed."],
+	["acceptance", "Host gate commands are not allowed; only acceptance with level 'none' and a non-empty reason is allowed."],
+	["fast", "Only fast: false is allowed for guarded launches."],
 	["output", "Explicit output paths are not allowed."],
 	["outputMode", "Explicit output paths are not allowed."],
 	["sessionDir", "Explicit output paths are not allowed."],
@@ -132,10 +134,18 @@ const LAUNCH_FIELD_REASONS = new Map([
 	["share", "Remote sharing is not allowed."],
 ]);
 
+function allowedLaunchValue(field: string, value: unknown): boolean {
+	if (field === "fast") return value === false;
+	if (field !== "acceptance") return true;
+	return isRecord(value) && Object.keys(value).length === 2
+		&& Object.hasOwn(value, "level") && value.level === "none"
+		&& Object.hasOwn(value, "reason") && typeof value.reason === "string" && value.reason.trim().length > 0;
+}
+
 function launchFieldReason(fields: Record<string, unknown>, allowed: ReadonlySet<string>, prefix = ""): string | undefined {
-	for (const field of Object.keys(fields)) {
-		if (allowed.has(field)) continue;
-		return `${prefix}${LAUNCH_FIELD_REASONS.get(field) ?? `Launch option '${field}' is not allowed.`}`;
+	for (const [field, value] of Object.entries(fields)) {
+		if (!allowed.has(field)) return `${prefix}${LAUNCH_FIELD_REASONS.get(field) ?? `Launch option '${field}' is not allowed.`}`;
+		if (!allowedLaunchValue(field, value)) return `${prefix}${LAUNCH_FIELD_REASONS.get(field)}`;
 	}
 	return undefined;
 }
