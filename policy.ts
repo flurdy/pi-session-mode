@@ -112,28 +112,70 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Execution fields a verified read-only launch may set, inside `options` or at the top level. */
+const READ_ONLY_EXECUTION_FIELDS = new Set([
+	"context", "timeoutMs", "maxRuntimeMs", "toolTimeoutMs", "checkpointBeforeDeadlineMs",
+	"toolBudget", "usageBudget", "maxOutput", "includeProgress", "artifacts", "chatProgress",
+]);
+const READ_ONLY_LAUNCH_FIELDS = new Set(["agent", "task", "workflow", "args", "async", "model", "label", "options", ...READ_ONLY_EXECUTION_FIELDS]);
+const READ_ONLY_PARALLEL_CHILD_FIELDS = new Set(["agent", "task", "model", "label"]);
+const LAUNCH_FIELD_REASONS = new Map([
+	["cwd", "Alternate cwd is not allowed."],
+	["agentScope", "Alternate agent scope is not allowed."],
+	["gate", "Host gate commands are not allowed."],
+	["acceptance", "Host gate commands are not allowed."],
+	["output", "Explicit output paths are not allowed."],
+	["outputMode", "Explicit output paths are not allowed."],
+	["sessionDir", "Explicit output paths are not allowed."],
+	["worktree", "Managed worktree creation is not allowed."],
+	["isolation", "Managed worktree creation is not allowed."],
+	["share", "Remote sharing is not allowed."],
+]);
+
+function launchFieldReason(fields: Record<string, unknown>, allowed: ReadonlySet<string>, prefix = ""): string | undefined {
+	for (const field of Object.keys(fields)) {
+		if (allowed.has(field)) continue;
+		return `${prefix}${LAUNCH_FIELD_REASONS.get(field) ?? `Launch option '${field}' is not allowed.`}`;
+	}
+	return undefined;
+}
+
+function unverifiedAgentReason(agent: unknown, options: GuardedToolPolicyOptions, prefix = ""): string | undefined {
+	if (typeof agent === "string" && options.readOnlySubagents?.has(agent)) return undefined;
+	const verified = [...(options.readOnlySubagents ?? [])].sort().join(", ") || "none";
+	return `${prefix}Agent '${String(agent ?? "unknown")}' is not verified read-only. Verified here: ${verified}.`;
+}
+
+/** A `parallel` batch is allowed only when every child is verified; one refusal blocks the whole call. */
+function parallelBatchReason(input: Record<string, unknown>, options: GuardedToolPolicyOptions): string | undefined {
+	if (input.agent !== undefined || input.task !== undefined) return "A workflow cannot be combined with a direct agent or task.";
+	const args = input.args;
+	if (!isRecord(args) || Object.keys(args).some((key) => key !== "tasks") || !Array.isArray(args.tasks) || args.tasks.length === 0) {
+		return "Parallel workflow args must contain only a non-empty tasks array.";
+	}
+	for (const [index, child] of args.tasks.entries()) {
+		const prefix = `Parallel child ${index + 1}: `;
+		if (!isRecord(child)) return `${prefix}malformed task.`;
+		const reason = launchFieldReason(child, READ_ONLY_PARALLEL_CHILD_FIELDS, prefix) ?? unverifiedAgentReason(child.agent, options, prefix);
+		if (reason) return reason;
+	}
+	return undefined;
+}
+
 function subagentBlockReason(input: unknown, options: GuardedToolPolicyOptions): string | undefined {
 	if (!isRecord(input)) return `${SUBAGENT_BLOCK_REASON} The call input is malformed.`;
 	if (typeof input.action === "string") {
 		return READ_ONLY_SUBAGENT_ACTIONS.has(input.action) ? undefined : SUBAGENT_BLOCK_REASON;
 	}
-	if (input.workflowScript !== undefined || input.workflowScriptPath !== undefined) {
-		return `${SUBAGENT_BLOCK_REASON} Dynamic workflows require resolved-child policy integration.`;
-	}
-	if (typeof input.agent !== "string" || !options.readOnlySubagents?.has(input.agent)) {
-		return `${SUBAGENT_BLOCK_REASON} Agent '${String(input.agent ?? "unknown")}' is not verified read-only.`;
-	}
-	if (input.cwd !== undefined) return `${SUBAGENT_BLOCK_REASON} Alternate cwd is not allowed.`;
-	if (input.agentScope !== undefined) return `${SUBAGENT_BLOCK_REASON} Alternate agent scope is not allowed.`;
-	if (input.gate !== undefined) return `${SUBAGENT_BLOCK_REASON} Host gate commands are not allowed.`;
-	if (typeof input.output === "string" || input.outputMode === "file-only" || input.sessionDir !== undefined) {
-		return `${SUBAGENT_BLOCK_REASON} Explicit output paths are not allowed.`;
-	}
-	if (input.worktree === true || input.isolation === "worktree") {
-		return `${SUBAGENT_BLOCK_REASON} Managed worktree creation is not allowed.`;
-	}
-	if (input.share === true) return `${SUBAGENT_BLOCK_REASON} Remote sharing is not allowed.`;
-	return undefined;
+	if (input.options !== undefined && !isRecord(input.options)) return `${SUBAGENT_BLOCK_REASON} The call options are malformed.`;
+	const reason = launchFieldReason(input, READ_ONLY_LAUNCH_FIELDS)
+		?? launchFieldReason(isRecord(input.options) ? input.options : {}, READ_ONLY_EXECUTION_FIELDS)
+		?? (input.workflow === undefined
+			? unverifiedAgentReason(input.agent, options)
+			: input.workflow === "parallel"
+				? parallelBatchReason(input, options)
+				: "Only the named 'parallel' workflow is allowed; workflow scripts and other named workflows are not.");
+	return reason ? `${SUBAGENT_BLOCK_REASON} ${reason}` : undefined;
 }
 
 function normalizedNestedToolName(recipientName: string): string {

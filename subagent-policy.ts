@@ -1,8 +1,10 @@
+import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls"]);
+// watchdog_diff only runs git diff/ls-files/rev-parse; contact_supervisor only messages the parent.
+const READ_ONLY_TOOL_NAMES = new Set(["read", "grep", "find", "ls", "watchdog_diff", "contact_supervisor"]);
 const EXTERNAL_READ_ONLY_ADAPTERS = new Map([
 	["claude-code", { adapter: "claude-code", command: "claude" }],
 	["codex-exec", { adapter: "codex-exec", command: "codex" }],
@@ -26,6 +28,8 @@ export interface ResolvedSubagentDefinition {
 export interface ReadOnlySubagentDiscoveryOptions {
 	agentDir?: string;
 	preferredProvider?: string;
+	/** Child-only extensions trusted from user settings; read from the agent directory when omitted. */
+	trustedSubagentOnlyExtensions?: readonly string[];
 	discoverAgents?(cwd: string, provider?: string): Promise<ResolvedSubagentDefinition[]>;
 }
 
@@ -49,21 +53,41 @@ async function discoverEffectiveAgents(cwd: string, agentDir: string, preferredP
 	return agents as ResolvedSubagentDefinition[];
 }
 
+/**
+ * Only the user-level `subagents.defaultSubagentOnlyExtensions` list is trusted. Project settings can
+ * override it, so a project list or an agent-declared list is accepted only when it is identical.
+ */
+async function userSubagentOnlyExtensions(agentDir: string): Promise<readonly string[]> {
+	let settings: unknown;
+	try {
+		settings = JSON.parse(await readFile(path.join(agentDir, "settings.json"), "utf8"));
+	} catch {
+		return [];
+	}
+	const list = (settings as { subagents?: { defaultSubagentOnlyExtensions?: unknown } } | null)?.subagents?.defaultSubagentOnlyExtensions;
+	return Array.isArray(list) && list.every((item) => typeof item === "string" && item.trim()) ? list.map((item: string) => item.trim()) : [];
+}
+
 function hasConfiguredArrayAuthority(value: unknown): boolean {
 	return value !== undefined && (!Array.isArray(value) || value.length > 0);
 }
 
-function hasAuthorityBeyondReadOnlyContract(agent: ResolvedSubagentDefinition): boolean {
+function hasUntrustedExtensions(value: unknown, trusted: readonly string[]): boolean {
+	if (!hasConfiguredArrayAuthority(value)) return false;
+	return !Array.isArray(value) || value.length !== trusted.length || value.some((item, index) => item !== trusted[index]);
+}
+
+function hasAuthorityBeyondReadOnlyContract(agent: ResolvedSubagentDefinition, trustedExtensions: readonly string[]): boolean {
 	return agent.output !== undefined
 		|| agent.outputMode !== undefined
 		|| hasConfiguredArrayAuthority(agent.extensions)
-		|| hasConfiguredArrayAuthority(agent.subagentOnlyExtensions)
+		|| hasUntrustedExtensions(agent.subagentOnlyExtensions, trustedExtensions)
 		|| (agent.allowNestedSubagents !== undefined && agent.allowNestedSubagents !== false)
 		|| hasConfiguredArrayAuthority(agent.mcpDirectTools);
 }
 
-function isReadOnlyContract(name: string, agent: ResolvedSubagentDefinition): boolean {
-	if (hasAuthorityBeyondReadOnlyContract(agent)) return false;
+function isReadOnlyContract(name: string, agent: ResolvedSubagentDefinition, trustedExtensions: readonly string[]): boolean {
+	if (hasAuthorityBeyondReadOnlyContract(agent, trustedExtensions)) return false;
 	if (name === "reviewer") {
 		return agent.runner === undefined
 			&& Array.isArray(agent.tools)
@@ -87,10 +111,11 @@ export async function verifiedReadOnlySubagents(
 ): Promise<ReadonlySet<string>> {
 	const agentDir = options.agentDir ?? agentDirFromEnvironment();
 	const agents = await (options.discoverAgents ?? ((target, provider) => discoverEffectiveAgents(target, agentDir, provider)))(cwd, options.preferredProvider);
+	const trustedExtensions = options.trustedSubagentOnlyExtensions ?? await userSubagentOnlyExtensions(agentDir);
 	const verified = new Set<string>();
 	for (const name of READ_ONLY_AGENT_NAMES) {
 		const agent = agents.find((candidate) => candidate.name === name);
-		if (agent && isReadOnlyContract(name, agent)) verified.add(name);
+		if (agent && isReadOnlyContract(name, agent, trustedExtensions)) verified.add(name);
 	}
 	return verified;
 }

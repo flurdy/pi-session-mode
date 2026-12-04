@@ -1214,6 +1214,28 @@ test("lazy sessions keep the guarded shell boundary and fixed-destination except
 	assert.doesNotMatch(text, /GUARDED SESSION/);
 });
 
+test("lazy sessions launch verified read-only children singly or in parallel without acquiring a lease", async () => {
+	const { pi, controller, acquisitions } = harness([held()], { readOnlySubagents: async () => new Set(["reviewer", "claude-code"]) });
+	const ctx = realContext([]);
+	await pi.emit("session_start", ctx);
+	assert.equal(controller.state, "lazy");
+	const child = (agent: string) => ({ agent, task: "Trace the guard" });
+	for (const input of [
+		child("reviewer"),
+		{ workflow: "parallel", args: { tasks: [child("reviewer"), child("claude-code")] } },
+	]) assert.deepEqual(await pi.emit("tool_call", ctx, { toolName: "subagent", input }), [undefined], JSON.stringify(input));
+	for (const input of [
+		{ workflow: "parallel", args: { tasks: [child("reviewer"), child("scout")] } },
+		child("worker"),
+	]) {
+		const [result] = await pi.emit("tool_call", ctx, { toolName: "subagent", input });
+		assert.equal((result as { block?: boolean })?.block, true, JSON.stringify(input));
+	}
+	assert.equal(controller.state, "lazy");
+	assert.deepEqual(controller.roots, []);
+	assert.deepEqual(acquisitions, []);
+});
+
 test("release_scopes is sequential, idempotent in lazy and changes nothing outside implement with worktrees", async () => {
 	const lazy = harness([]);
 	assert.equal((lazy.pi.tools.get("release_scopes") as { executionMode?: string }).executionMode, "sequential");

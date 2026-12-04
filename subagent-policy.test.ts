@@ -51,6 +51,31 @@ test("rejects effective output, extension, native runner, and direct MCP authori
 	}
 });
 
+test("accepts the reviewer's diff and supervisor-messaging tools but no other additions", async () => {
+	const reviewer = { name: "reviewer", source: "builtin", tools: ["read", "grep", "find", "ls", "watchdog_diff", "contact_supervisor"] };
+	assert.deepEqual([...(await verifiedReadOnlySubagents("/repo", { discoverAgents: discovery([reviewer]), trustedSubagentOnlyExtensions: [] }))], ["reviewer"]);
+	for (const extra of ["bash", "edit", "write", "web_search"]) {
+		const agents = [{ ...reviewer, tools: [...reviewer.tools, extra] }];
+		assert.deepEqual([...(await verifiedReadOnlySubagents("/repo", { discoverAgents: discovery(agents), trustedSubagentOnlyExtensions: [] }))], [], extra);
+	}
+});
+
+test("trusts child-only extensions only when they exactly match the user-level default", async () => {
+	const trusted = ["/home/user/cwd-extension.ts"];
+	const withExtensions = (subagentOnlyExtensions: unknown) => READ_ONLY_AGENTS.map((agent) => ({ ...agent, subagentOnlyExtensions }));
+	const verify = (agents: ResolvedSubagentDefinition[]) => verifiedReadOnlySubagents("/repo", { discoverAgents: discovery(agents), trustedSubagentOnlyExtensions: trusted });
+	assert.deepEqual([...(await verify(withExtensions(trusted)))].sort(), ["claude-code", "codex-exec", "cursor-agent", "reviewer"]);
+	for (const list of [["/project/other.ts"], [...trusted, "/project/other.ts"], "/home/user/cwd-extension.ts"]) {
+		assert.deepEqual([...(await verify(withExtensions(list)))], [], JSON.stringify(list));
+	}
+	assert.deepEqual([...(await verify(READ_ONLY_AGENTS.map((agent) => ({ ...agent, extensions: trusted }))))], [], "parent-style extensions stay untrusted");
+	assert.deepEqual(
+		[...(await verifiedReadOnlySubagents("/repo", { discoverAgents: discovery(withExtensions(trusted)), trustedSubagentOnlyExtensions: [] }))],
+		[],
+		"nothing is trusted without a user-level default",
+	);
+});
+
 test("rejects reviewers with direct MCP tool authority", async () => {
 	const agents = [{
 		name: "reviewer",
@@ -121,6 +146,22 @@ export function discoverAgents() {
 			[...(await verifiedReadOnlySubagents("/repo", { agentDir }))],
 			["reviewer"],
 		);
+	} finally {
+		await rm(agentDir, { recursive: true, force: true });
+	}
+});
+
+test("reads trusted child-only extensions from user settings in the agent directory", async () => {
+	const agentDir = await mkdtemp(join(os.tmpdir(), "pi-subagent-settings-"));
+	const extension = "/home/user/cwd-extension.ts";
+	const agents = [{ name: "reviewer", source: "builtin", tools: ["read"], subagentOnlyExtensions: [extension] }];
+	const verify = () => verifiedReadOnlySubagents("/repo", { agentDir, discoverAgents: discovery(agents) });
+	try {
+		assert.deepEqual([...(await verify())], [], "missing settings trust nothing");
+		await writeFile(join(agentDir, "settings.json"), "{ not json");
+		assert.deepEqual([...(await verify())], [], "malformed settings trust nothing");
+		await writeFile(join(agentDir, "settings.json"), JSON.stringify({ subagents: { defaultSubagentOnlyExtensions: [` ${extension} `] } }));
+		assert.deepEqual([...(await verify())], ["reviewer"]);
 	} finally {
 		await rm(agentDir, { recursive: true, force: true });
 	}

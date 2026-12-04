@@ -49,6 +49,55 @@ test("permits only verified direct read-only subagents", () => {
 	assert.match(guardedToolBlockReason("subagent", { agent: "reviewer", agentScope: "user" }, options) ?? "", /agent scope/i);
 });
 
+test("checks authority-bearing launch options inside options as well as at the top level", () => {
+	const options = { readOnlySubagents: new Set(["reviewer"]) };
+	const launch = { agent: "reviewer", task: "Review" };
+	assert.equal(guardedToolBlockReason("subagent", { ...launch, async: true, model: "provider/model", label: "Review docs", options: { context: "fresh", timeoutMs: 60_000 } }, options), undefined);
+	for (const [extra, pattern] of [
+		[{ options: { agentScope: "project" } }, /agent scope/i],
+		[{ options: { share: true } }, /remote sharing/i],
+		[{ options: { gate: "npm test" } }, /host gate/i],
+		[{ options: { acceptance: { level: "verified" } } }, /host gate/i],
+		[{ options: { sessionDir: "/tmp/x" } }, /output path/i],
+		[{ options: { outputMode: "file-only" } }, /output path/i],
+		[{ options: { machine: "remote" } }, /option 'machine'/i],
+		[{ options: { agent: "worker" } }, /option 'agent'/i],
+		[{ options: "invalid" }, /malformed/i],
+		[{ isolation: "worktree" }, /worktree/i],
+		[{ extensionBindings: {} }, /option 'extensionBindings'/i],
+	] as const) {
+		assert.match(guardedToolBlockReason("subagent", { ...launch, ...extra }, options) ?? "", pattern, JSON.stringify(extra));
+	}
+});
+
+test("permits a parallel batch only when every child is verified read-only", () => {
+	const options = { readOnlySubagents: new Set(["reviewer", "claude-code"]) };
+	const batch = (...tasks: unknown[]) => ({ workflow: "parallel", args: { tasks } });
+	const child = (agent: string) => ({ agent, task: `Inspect with ${agent}`, label: "Inspect docs" });
+	assert.equal(guardedToolBlockReason("subagent", batch(child("reviewer"), { ...child("claude-code"), model: "provider/model" }), options), undefined);
+	assert.equal(guardedToolBlockReason("subagent", { ...batch(child("reviewer")), async: true, options: { context: "fresh" } }, options), undefined);
+
+	const mixed = guardedToolBlockReason("subagent", batch(child("reviewer"), child("worker")), options) ?? "";
+	assert.match(mixed, /Parallel child 2: Agent 'worker' is not verified read-only/);
+	assert.match(mixed, /Verified here: claude-code, reviewer\./);
+	assert.match(mixed, /\/implement/);
+	for (const [input, pattern] of [
+		[batch(child("reviewer"), { task: "No agent" }), /Parallel child 2: Agent 'unknown'/],
+		[batch({ ...child("reviewer"), cwd: "../other" }), /Parallel child 1: Alternate cwd/],
+		[batch({ ...child("reviewer"), output: "x.md" }), /Parallel child 1: Explicit output/],
+		[batch("reviewer"), /Parallel child 1: malformed/],
+		[batch(), /non-empty tasks/],
+		[{ workflow: "parallel", args: { tasks: [child("reviewer")], concurrency: 2 } }, /only a non-empty tasks/],
+		[{ ...batch(child("reviewer")), agent: "reviewer" }, /cannot be combined/],
+		[{ ...batch(child("reviewer")), options: { share: true } }, /remote sharing/i],
+	] as const) {
+		assert.match(guardedToolBlockReason("subagent", input, options) ?? "", pattern, JSON.stringify(input));
+	}
+	for (const workflow of [true, "./lane.js", "review", "run-ci"]) {
+		assert.match(guardedToolBlockReason("subagent", { workflow, args: { task: "Review" } }, options) ?? "", /Only the named 'parallel' workflow/, String(workflow));
+	}
+});
+
 test("permits read-only supervisor inspection but blocks messages to children", () => {
 	assert.equal(guardedToolBlockReason("subagent_supervisor", { action: "status" }), undefined);
 	assert.match(guardedToolBlockReason("subagent_supervisor", { action: "reply", to: "worker", message: "continue" }) ?? "", /guarded session/i);

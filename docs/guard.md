@@ -168,6 +168,17 @@ No source lease, `/implement`, exact-file grant or native write is involved. Thi
 installed-helper execution, not digest-verified code or shell isolation, and it grants no
 publication: `publish_commit` keeps its own fresh confirmation.
 
+## Read-only delegation
+
+Guarded and lazy sessions holding no worktree may launch verified read-only children, one at a time or as one `{ workflow: "parallel", args: { tasks: [...] } }` batch. Launches never acquire a lease, whether allowed or refused.
+
+- **Verified agents.** Discovery resolves the effective `reviewer`, `claude-code`, `codex-exec` and `cursor-agent` definitions for the active provider. `reviewer` qualifies only with tools limited to `read`, `grep`, `find`, `ls`, `watchdog_diff` (Git diff/listing only) and `contact_supervisor` (messages the parent). The external adapters qualify only with their exact read-only runner contract. Writer variants, `scout`, `worker` and any agent with Bash, write, output, MCP, nested-subagent or parent-extension authority stay blocked, whatever the brief says.
+- **Child extensions.** Child-only extensions are accepted only when they exactly match the user-level `subagents.defaultSubagentOnlyExtensions` in the agent directory's `settings.json`. A project-overridden or agent-declared list that differs fails verification.
+- **Batches.** Every parallel child must name a verified agent and use only `agent`, `task`, `model` and `label`. One unverified child or extra field refuses the whole call before any child starts and names the child, the reason and the agents verified here.
+- **Launch options.** Top-level and `options` fields are allowlisted: context, timeouts, budgets, output truncation, progress and artifact flags. Alternate cwd or agent scope, gates and acceptance commands, output paths, session directories, worktrees, sharing, remote machines, extension bindings, workflow scripts and other named workflows stay blocked.
+
+Separate parallel `subagent` tool calls are checked individually; only the `multi_tool_use.parallel` wrapper and the `parallel` workflow are refused as a unit. Writer delegation still requires `/implement` and one writer per worktree.
+
 ## Read-only second opinions
 
 Direct read-only second-opinion routes do not require a source lease. Eligibility is not proof
@@ -294,7 +305,7 @@ The statusline suppresses its own holder during plan release. Explicit `/leases`
 
 - Except for the dedicated `save_handoff` and `activate_pi_package` adapters, Bash, PowerShell, scripts, arbitrary wrapper tools and subprocess side effects are not covered by native path enforcement. `run_admin` adds attended authorization for one exact command, not confinement. Repositories nested inside its declared folders are disclosed and checked for live holders, not leased; see [nested data](admin-runs.md#leases-and-coordination). Exact-file and folder grants authorize only native `edit`/`write`; they do not confine Bash. File-only mode keeps the guarded Bash checker, but it remains intentionally bounded and allows unknown commands. Once a worktree is leased, the ordinary implementation shell boundary applies.
 - Typed `!` / `!!`, `--no-extensions`, trusted extensions, other editors and machines can bypass the guard. Pi-subagents extension ceilings/lists may also omit this extension.
-- Read-only guarded delegation retains its existing limits: no dynamic workflow fan-out, writer agents, alternative cwd, output authority or managed-worktree creation without implementation mode. Same-worktree writers contend rather than borrowing parent leases.
+- [Read-only delegation](#read-only-delegation) is limited to verified agents and the named `parallel` workflow: no workflow scripts, writer agents, alternative cwd, output authority or managed-worktree creation without implementation mode. Verification is a check of discovered definitions before launch, not a pinned launch contract; definitions or settings that change between discovery and launch are outside the guarantee. Same-worktree writers contend rather than borrowing parent leases.
 - Worktree-root locks do not lock shared Git administration across separate worktrees.
 - Preflight/path checks are not atomic OS-level file isolation; hostile concurrent filesystem changes and custom tool overrides remain outside the guarantee.
 - Package activation inherits Pi's package-manager behavior, including dependency scripts, mutable-tag TOCTOU and non-transactional concurrent settings updates. Its explicit allowlist, confirmation and post-checks reduce accidental activation; they are not a supply-chain sandbox.
