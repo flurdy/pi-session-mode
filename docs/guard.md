@@ -17,6 +17,7 @@ The current contract uses explicit, incrementally growing sets of canonical Git-
 | `/grant-folder path-a` | Resolve non-Git folders, require interactive confirmation, then let native writes create and change files beneath them. See [folder grants](admin-runs.md). |
 | `/revoke-grants [paths...]` | Release the named (or all) exact-file and folder grants; keep worktrees. A grant-only session returns to plan. |
 | `run_admin` agent tool | Run one exact script or argv command after a fresh native confirmation, in lazy, grant-only or implement sessions. Effects are not confined. See [admin runs](admin-runs.md). |
+| `apply_plan` agent tool | Apply one plan-capable installer after a fresh native confirmation of its plan, taking transient leases on destination worktrees and folders. Same sessions as `run_admin`. See [apply_plan](admin-runs.md#apply_plan). |
 | `/plan` | Guard writes, cancel/drain acquisition, release every worktree, file and folder lease, clear selection. |
 | `/leases [paths...]` | Read-only worktree diagnostics, or explicit occupancy inspection. |
 | `/lease-holders` | Read-only inventory of every lease held by live local Pi sessions, grouped by session. |
@@ -137,7 +138,7 @@ sandbox. Writer subagents remain outside it.
 
 ## Attended approval dialogs
 
-Approval dialogs for `/grant-file`, `/grant-folder`, `run_admin`, `activate_pi_package`,
+Approval dialogs for `/grant-file`, `/grant-folder`, `run_admin`, `apply_plan`, `activate_pi_package`,
 handoff overwrite, [raw pushes while a lease is held](#attended-publication) and
 [workspace Beads sync](#workspace-beads-synchronization) share one bounded wait of **10 minutes**, shown as a countdown. This is the time
 the dialog waits for an answer. It is separate from `run_admin`'s `timeoutSeconds` execution deadline.

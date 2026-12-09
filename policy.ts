@@ -7,6 +7,7 @@ const GUARDED_TOOL_REASONS = new Map<string, string>([
 	["powershell", "Guarded session: PowerShell commands are disabled. Switch to /implement after acquiring the worktree lease."],
 	["activate_pi_package", "Guarded session: Pi package activation requires live implement mode with a held worktree lease."],
 	["run_admin", "Guarded session: run_admin needs a writable session. Ask the user for /lazy or /implement while idle; never switch modes yourself."],
+	["apply_plan", "Guarded session: apply_plan needs a writable session. Ask the user for /lazy or /implement while idle; never switch modes yourself."],
 ]);
 
 const READ_ONLY_SUBAGENT_ACTIONS = new Set([
@@ -46,7 +47,7 @@ const SUBAGENT_BLOCK_REASON = "Guarded session: this subagent operation may laun
 export interface GuardedToolPolicyOptions {
 	readOnlySubagents?: ReadonlySet<string>;
 	allowNativeWrites?: boolean;
-	/** Writable lazy and file-only sessions may call run_admin; it applies its own confirmation and refusals. */
+	/** Writable lazy and file-only sessions may call run_admin and apply_plan; each applies its own confirmation and refusals. */
 	allowAdminRuns?: boolean;
 }
 
@@ -218,7 +219,7 @@ export function guardedToolBlockReason(
 	depth = 0,
 ): string | undefined {
 	const directReason = GUARDED_TOOL_REASONS.get(toolName);
-	const allowed = (options.allowNativeWrites === true && (toolName === "edit" || toolName === "write")) || (options.allowAdminRuns === true && toolName === "run_admin");
+	const allowed = (options.allowNativeWrites === true && (toolName === "edit" || toolName === "write")) || (options.allowAdminRuns === true && (toolName === "run_admin" || toolName === "apply_plan"));
 	if (directReason && !allowed) return directReason;
 	if (toolName === "bash") {
 		const command = isRecord(input) ? input.command : undefined;

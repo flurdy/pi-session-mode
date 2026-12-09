@@ -5,6 +5,8 @@ Two separate capabilities let a running session do approved work outside Git wor
 - `/grant-folder` lets the native `edit`/`write` tools create and change files beneath confirmed non-Git folders.
 - `run_admin` runs one exact bash script or argv command after a fresh native confirmation.
 
+A third, [`apply_plan`](#apply_plan), applies one plan-capable installer whose destinations may lie inside other Git worktrees.
+
 Neither changes the bounded Bash policy, and neither is a sandbox. `run_admin` is trusted execution of an approved command: its effects are not confined to the folders it declares.
 
 ## Folder scopes
@@ -86,6 +88,57 @@ The command runs in its own process group with stdin closed and `GIT_TERMINAL_PR
 | `interrupted` | Terminated by cancellation, deadline, lease loss or shutdown; effects are partial or unknown. |
 
 Receipts include the exit code, signal, duration and the last 16 KiB of combined output with control characters escaped. Never retry automatically; report the receipt.
+
+## `apply_plan`
+
+`run_admin` refuses destinations inside a Git worktree, so an installer that keeps managed links
+in a tracked dotfiles checkout cannot use it. `apply_plan` is the separate, narrower path for
+that case. It takes `purpose`, `cwd` (the installer's clean Git checkout) and an optional
+`timeoutSeconds`; the commands are fixed and the destinations come from the installer's own plan.
+
+The installer contract, in its checkout:
+
+| Command | Contract |
+|---|---|
+| `make --no-print-directory -s apply-plan` | Writes nothing and prints one `apply-plan/v1` JSON document on stdout. |
+| `make apply EXPECT_PLAN_SHA256=<digest>` | Applies only if the plan it computes at that moment has the SHA-256 of that document; otherwise changes nothing. |
+
+A plan lists 1–16 canonical `destinations` (`path`, `exists`), up to 2,000 `operations`
+(`create`, `replace` and `remove` of a link directly inside a destination, with `target` and
+`currentTarget`; `mkdir` of a destination) and an `unchanged` count. The plan command runs
+before the confirmation, so it is trusted to be read-only: this is the installer's reviewed,
+committed recipe, the same trust as running its dry run through Bash.
+
+Before the dialog the tool refuses anything it cannot bind: a `cwd` that is not a clean Git
+checkout, an invalid or oversized plan, operations outside the destinations or on Git
+administration names, non-canonical or nested destinations, a destination inside the installer's
+own repository, and any operation whose starting state differs from the filesystem. Each
+destination is then classified. A non-Git folder follows the `run_admin` folder rules, including
+the nested-repository inventory. A folder inside a Git worktree resolves to that canonical
+worktree, ignored and untracked directories included.
+
+The dialog shows the planned changes, then separately every replaced or removed path that
+already has uncommitted Git changes, with its current target: approving overwrites those.
+Unrelated uncommitted files in the worktree are not a reason to refuse. A plan with no
+operations returns `uptodate` without a dialog.
+
+After approval the tool takes a worktree lease for each destination worktree the session does
+not already hold and a folder lease for each non-Git destination. All are taken before anything
+runs; contention or an unavailable lease releases the ones already taken and refuses. Under the
+leases it takes a fresh plan and rechecks the repository, executable, plan digest, destination
+ownership and Git state; any difference returns `stale`. The apply then runs through the same
+process-group launcher as `run_admin`, and the leases are released only after that group has
+ended. They are transient: the session's mode, selection and grants are unchanged.
+
+`planned-apply/v1` receipts use the `run_admin` statuses plus `uptodate`. They add the plan
+digest, the leased worktrees and folders, operation counts, `settled` (whether a plan taken
+after a successful run lists nothing further) and `gitChanges` (uncommitted entries beneath the
+destinations before and after, per worktree). Nothing is staged, committed, synced or reloaded,
+and nothing is retried.
+
+Leases coordinate cooperating Pi sessions; they do not confine the installer, which runs with
+the user's full permissions. Binding the run to the plan is the installer's job through
+`EXPECT_PLAN_SHA256`; an installer that ignores it is not covered.
 
 ## Leases and coordination
 

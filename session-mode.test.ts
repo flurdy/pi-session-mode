@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readlink, realpath, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { acquireFolderLease, type FileLeaseResult, type FolderLeaseResult, type HeldWorktreeLease, type WorktreeLeaseResult } from "./lease.ts";
+import { acquireFolderLease, acquireWorktreeLease, type FileLeaseResult, type FolderLeaseResult, type HeldWorktreeLease, type WorktreeLeaseResult } from "./lease.ts";
+import { plannedApplyFixture } from "./fixtures/planned-apply.ts";
 import type { PackageActivationEvidence, PackageActivationRequest, PreparedPackageActivation } from "./package-activation.ts";
 import { registerSessionMode, type SessionModeDependencies } from "./session-mode.ts";
 import type { DirtySnapshotResult } from "./dirty-snapshot.ts";
@@ -103,7 +104,7 @@ function harness(results: WorktreeLeaseResult[] = [held()], options: Partial<Ses
 test("registers scope controls, fixed handoff saving, commit publication and confirmed package activation", () => {
 	const { pi } = harness();
 	assert.deepEqual([...pi.commands.keys()].sort(), ["grant-file", "grant-folder", "grants", "implement", "lazy", "lease-holders", "leases", "plan", "revoke-grants"]);
-	assert.deepEqual([...pi.tools.keys()], ["save_handoff", "publish_commit", "activate_pi_package", "release_scopes", "run_admin"]);
+	assert.deepEqual([...pi.tools.keys()], ["save_handoff", "publish_commit", "activate_pi_package", "release_scopes", "run_admin", "apply_plan"]);
 });
 
 test("lease-holders reports the kernel inventory without acquiring and trims oversized payloads", async () => {
@@ -1729,6 +1730,108 @@ test("an active admin run blocks native writes, release and publication; lease l
 		assert.match(receipt.reason, /lease/);
 		assert.deepEqual(log, ["release", "release"]);
 	} finally { await cleanup(); }
+});
+
+/** The fixture recipe reads its plan and apply script from the environment the tool inherits. */
+async function plannedApplySession(options: Partial<SessionModeDependencies> = {}) {
+	const fixture = await plannedApplyFixture();
+	const saved = { plan: process.env.APPLY_PLAN_FILE, script: process.env.APPLY_SCRIPT };
+	Object.assign(process.env, { APPLY_PLAN_FILE: fixture.planFile, APPLY_SCRIPT: fixture.script });
+	const runtimeDir = join(fixture.base, "runtime");
+	const log: string[] = [];
+	const session = harness([], {
+		acquireLease: async (path, given) => { log.push(`worktree ${path}`); return acquireWorktreeLease(path, { ...given, runtimeDir }); },
+		acquireFolder: async (dir, given) => { log.push(`folder ${dir}`); return acquireFolderLease(dir, { ...given, runtimeDir }); },
+		...options,
+	});
+	const ctx = realContext([]);
+	await session.pi.emit("session_start", ctx);
+	const apply = (context = ctx) => session.pi.tools.get("apply_plan")!.execute("call", { purpose: "Refresh links", cwd: fixture.recipe }, undefined, undefined, context);
+	const cleanup = async () => {
+		for (const [name, value] of [["APPLY_PLAN_FILE", saved.plan], ["APPLY_SCRIPT", saved.script]] as const) {
+			if (value === undefined) delete process.env[name]; else process.env[name] = value;
+		}
+		await fixture.cleanup();
+	};
+	return { ...fixture, ...session, ctx, log, runtimeDir, apply, cleanup };
+}
+
+test("apply_plan leases the destination worktree and folder, applies the confirmed plan and returns to lazy", async () => {
+	const session = await plannedApplySession();
+	try {
+		await session.mixedPlan();
+		assert.equal(session.controller.state, "lazy");
+		assert.deepEqual(await session.pi.emit("tool_call", session.ctx, { toolName: "apply_plan", input: { purpose: "Refresh links", cwd: session.recipe } }), [undefined]);
+		const dialogs: string[] = [];
+		session.ctx.ui.confirm = async (_title: string, message: string) => { dialogs.push(message); return false; };
+		const declined = (await session.apply()).details;
+		assert.equal(declined.status, "declined");
+		assert.deepEqual(session.log, [], "a declined apply takes no lease");
+		assert.equal(await readlink(join(session.links, "old")), "../edited");
+
+		session.ctx.ui.confirm = async (_title: string, message: string) => { dialogs.push(message); return true; };
+		const receipt = (await session.apply()).details;
+		assert.equal(receipt.status, "ok", JSON.stringify(receipt));
+		assert.equal(receipt.settled, true);
+		assert.deepEqual(session.log, [`worktree ${session.dotfiles}`, `folder ${session.plainLinks}`]);
+		assert.match(dialogs[1]!, /Uncommitted Git changes at replaced or removed paths \(1\)/);
+		assert.equal(await readlink(join(session.links, "old")), "../next");
+		assert.equal(await readlink(join(session.plainLinks, "new")), "../new");
+		assert.deepEqual([session.controller.state, session.controller.roots, session.controller.folders], ["lazy", [], []], "the leases were transient");
+		const released = await acquireWorktreeLease(session.dotfiles, { runtimeDir: session.runtimeDir });
+		assert.equal(released.kind, "held", "the worktree lease was released");
+		if (released.kind === "held") await released.release();
+
+		const settled = (await session.apply()).details;
+		assert.equal(settled.status, "uptodate");
+		assert.equal(dialogs.length, 2, "nothing to apply opens no dialog");
+	} finally { await session.cleanup(); }
+});
+
+test("apply_plan applies nothing when a destination worktree is held elsewhere or the plan goes stale", async () => {
+	const session = await plannedApplySession();
+	try {
+		await session.mixedPlan();
+		const other = await acquireWorktreeLease(session.dotfiles, { runtimeDir: session.runtimeDir, sessionId: "other" });
+		try {
+			assert.equal(other.kind, "held");
+			const contended = (await session.apply()).details;
+			assert.equal(contended.status, "refused");
+			assert.match(contended.reason, /held by another live session\. Nothing ran/);
+			assert.equal(await readlink(join(session.links, "old")), "../edited");
+		} finally { if (other.kind === "held") await other.release(); }
+
+		session.ctx.ui.confirm = async () => { await session.writePlan({ destinations: [{ path: session.links, exists: true }], operations: [{ action: "create", path: join(session.links, "other"), target: "../other" }] }); return true; };
+		const stale = (await session.apply()).details;
+		assert.equal(stale.status, "stale");
+		assert.match(stale.reason, /plan changed after confirmation; nothing ran/);
+		assert.equal(await readlink(join(session.links, "old")), "../edited");
+		for (const scope of [session.dotfiles]) {
+			const free = await acquireWorktreeLease(scope, { runtimeDir: session.runtimeDir });
+			assert.equal(free.kind, "held", "leases are released after a stale plan");
+			if (free.kind === "held") await free.release();
+		}
+		assert.equal(session.controller.state, "lazy");
+	} finally { await session.cleanup(); }
+});
+
+test("apply_plan is refused in plan mode and without a TUI, before any plan command runs", async () => {
+	const session = await plannedApplySession();
+	try {
+		await rm(session.planFile, { force: true });
+		const rpc = (await session.apply({ ...session.ctx, mode: "rpc" } as never)).details;
+		assert.equal(rpc.status, "refused");
+		assert.match(rpc.reason, /TUI/);
+		await session.pi.commands.get("plan")!.handler("", session.ctx);
+		assert.equal(session.controller.state, "plan");
+		const [blocked] = await session.pi.emit("tool_call", session.ctx, { toolName: "apply_plan", input: { purpose: "Refresh links", cwd: session.recipe } }) as Array<{ block: boolean; reason: string }>;
+		assert.equal(blocked?.block, true);
+		assert.match(blocked!.reason, /\/lazy|\/implement/);
+		const guarded = (await session.apply()).details;
+		assert.equal(guarded.status, "refused");
+		assert.match(guarded.reason, /writable lazy or implement session/);
+		assert.deepEqual(session.log, []);
+	} finally { await session.cleanup(); }
 });
 
 test("agent guidance offers run_admin and folder grants instead of terminal handoffs, and never self-promotes from plan", async () => {

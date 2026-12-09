@@ -83,7 +83,7 @@ function displayLines(text: string): string {
 	return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
-function runGit(args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: number | null; stdout: string }> {
+export function runGit(args: string[], cwd: string, signal?: AbortSignal): Promise<{ code: number | null; stdout: string }> {
 	return new Promise((resolve) => {
 		const child = spawn("git", args, {
 			cwd, stdio: ["ignore", "pipe", "ignore"], timeout: GIT_TIMEOUT_MS, ...(signal ? { signal } : {}),
@@ -104,7 +104,7 @@ async function hasGitMarker(directory: string): Promise<boolean> {
 }
 
 /** A repository-backed cwd must be clean so the approved recipe is the one that runs. */
-async function bindRepository(cwd: string, signal?: AbortSignal): Promise<RepositoryBinding | undefined> {
+export async function bindRepository(cwd: string, signal?: AbortSignal): Promise<RepositoryBinding | undefined> {
 	const top = await runGit(["rev-parse", "--show-toplevel"], cwd, signal);
 	if (top.code !== 0) {
 		if (top.code === 128 && !(await hasGitMarker(cwd))) return undefined;
@@ -149,7 +149,7 @@ function shellQuote(word: string): string {
 const resolveFolders = (dependencies: AdminRunDependencies) => dependencies.resolveFolders
 	?? ((paths: string[], cwd: string, signal?: AbortSignal) => resolveAdminFolders(paths, cwd, signal ? { signal } : {}));
 
-async function checkNestedOccupancy(folders: readonly AdminFolder[], dependencies: AdminRunDependencies, signal?: AbortSignal): Promise<void> {
+export async function checkNestedOccupancy(folders: readonly AdminFolder[], dependencies: AdminRunDependencies, signal?: AbortSignal): Promise<void> {
 	const roots = [...new Set(folders.flatMap((folder) => folder.nestedRepositories.map((repo) => repo.root)))];
 	if (!roots.length) return;
 	const observations = await (dependencies.probeOccupancies ?? ((paths, abort) => probeCanonicalWorktreeLeaseOccupancies(paths, abort ? { signal: abort } : {})))(roots, signal);
@@ -160,7 +160,7 @@ async function checkNestedOccupancy(folders: readonly AdminFolder[], dependencie
 	}
 }
 
-function nestedRepositories(folders: readonly AdminFolder[]): NestedRepository[] {
+export function nestedRepositories(folders: readonly AdminFolder[]): NestedRepository[] {
 	const repositories = new Map<string, NestedRepository>();
 	for (const folder of folders) for (const repo of folder.nestedRepositories) repositories.set(repo.root, repo);
 	return [...repositories.values()].sort((a, b) => a.root.localeCompare(b.root));

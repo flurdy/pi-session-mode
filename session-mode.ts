@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { acquireFileLease, acquireFolderLease, acquireWorktreeLease, IntentPool, type FileLeaseResult, type FolderLeaseResult, type HeldFolderLease, type WorktreeLeaseResult, type AcquireFolderLeaseOptions } from "./lease.ts";
 import { adminRunDialog, adminRunReceiptBase, executeAdminRun, prepareAdminRun, recheckAdminRun, type AdminRunReceipt, type PreparedAdminRun } from "./admin-run.ts";
+import { executePlannedApply, plannedApplyDialog, plannedApplyReceiptBase, preparePlannedApply, recheckPlannedApply, type PlannedApplyReceipt, type PreparedPlannedApply } from "./planned-apply.ts";
 import { isWithin, normalizeToolPath } from "./path.ts";
 import { OperationReservation } from "./reservation.ts";
 import { LeaseSet, type HeldScopes, type LeaseSetResult, type ScopeSetRequest } from "./lease-set.ts";
@@ -901,6 +902,98 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 					return result({ ...adminRunReceiptBase(prepared), status: "stale", reason: `${changed ?? "The session or a declared lease changed before launch"}; nothing ran.` });
 				}
 				return result(await executeAdminRun(prepared, { signal: combined }));
+			} finally {
+				try { await Promise.all(held.map((lease) => lease.release())); }
+				finally {
+					release();
+					if (adminRun?.abort === abort) adminRun = undefined;
+					finish();
+				}
+			}
+		},
+	});
+
+	pi.registerTool({
+		name: "apply_plan",
+		label: "Apply Plan",
+		description: "Apply one plan-capable installer from its clean Git checkout, including when its destination folders lie inside other Git worktrees that run_admin refuses. Runs the checkout's read-only `make -s apply-plan`, shows the resulting apply-plan/v1 changes in a fresh native TUI confirmation, then takes every destination worktree and folder lease or none, rechecks the plan and runs `make apply EXPECT_PLAN_SHA256=<digest>` once. Nothing is staged, committed, synced or reloaded; leases coordinate Pi sessions and do not confine the process. Returns a planned-apply/v1 receipt: ok, failed, declined, refused, stale, interrupted or uptodate.",
+		promptSnippet: "Apply one confirmed installer plan whose destinations may lie inside other Git worktrees",
+		promptGuidelines: [
+			"Use apply_plan only for an installer checkout that provides `make apply-plan` (apply-plan/v1) and `make apply EXPECT_PLAN_SHA256=`, when a destination lies inside a Git worktree that run_admin refuses. Pass its clean checkout as cwd; the tool derives the destinations and leases itself.",
+			"The native dialog is the user's approval of exactly that plan once. Never retry a refused, stale, failed or interrupted apply automatically, and never take an /implement lease or fall back to run_admin or Bash to get the same effect; report the receipt.",
+			"apply_plan never stages or commits the destination worktree's changes and never reloads anything; report its gitChanges and leave them to the user.",
+		],
+		executionMode: "sequential",
+		parameters: Type.Object({
+			purpose: Type.String({ minLength: 1, maxLength: 300, description: "One-line reason shown in the confirmation" }),
+			cwd: Type.String({ maxLength: 4096, description: "Absolute path of the installer's clean Git checkout, containing its Makefile" }),
+			timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 900, description: "Deadline for the apply; default 120" })),
+		}, { additionalProperties: false }),
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+			const result = (details: PlannedApplyReceipt) => ({ content: [{ type: "text" as const, text: JSON.stringify(details) }], details });
+			const refused = (reason: string, prepared?: PreparedPlannedApply) => result({ ...(prepared ? plannedApplyReceiptBase(prepared) : { schemaVersion: "planned-apply/v1" as const }), status: "refused", reason: safeDisplay(reason).slice(0, 2000) });
+			if (ctx.mode !== "tui" || !ctx.hasUI) return refused("apply_plan requires interactive TUI confirmation; RPC, headless and child sessions cannot approve it.");
+			if (dependencies.isDisabled() || state === "unguarded") return refused("The session guard is disabled; apply_plan is unavailable.");
+			if ((state !== "lazy" && state !== "implement") || !writable()) return refused(`apply_plan needs a writable lazy or implement session (current: ${STATE_META[state].label}). Ask the user for /lazy or /implement while idle.`);
+			if (scopeBusy()) return refused("Another write, scope transition, package activation, publication, administrative run, release or shutdown is active.");
+			const release = reservation.tryReserve("admin run");
+			if (!release) return refused(`Another session operation (${reservation.holder}) is already running.`);
+			const ticket = generation, sessionId = ctx.sessionManager.getSessionId();
+			const abort = new AbortController();
+			let finish!: () => void;
+			adminRun = { abort, done: new Promise<void>((done) => { finish = done; }) };
+			const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
+			const eligible = () => {
+				try {
+					return current(ticket) && currentContext?.sessionManager.getSessionId() === sessionId && ctx.sessionManager.getSessionId() === sessionId
+						&& (state === "lazy" || state === "implement") && writable() && !dependencies.isDisabled() && !combined.aborted;
+				} catch { return false; }
+			};
+			const held: Array<{ readonly alive?: boolean; lost: Promise<void>; release(): Promise<void> }> = [];
+			const hold = (lease: typeof held[number], scope: string) => { held.push(lease); void lease.lost.then(() => abort.abort(`lease lost for ${JSON.stringify(scope)}`)); };
+			try {
+				let prepared: PreparedPlannedApply;
+				try { prepared = await preparePlannedApply(params, {}, combined); }
+				catch (error) { return refused(error instanceof Error ? error.message : String(error)); }
+				const base = plannedApplyReceiptBase(prepared);
+				if (!prepared.operations.length) return result({ ...base, status: "uptodate", reason: `Nothing to apply: all ${prepared.unchanged} managed links already match the plan. Nothing ran.` });
+				const grants = [...leases.files, ...leases.folders];
+				for (const scope of [...prepared.worktrees, ...prepared.folders.map((folder) => folder.path)]) {
+					const inside = grants.find((grant) => grant !== scope && isWithin(grant, scope));
+					if (inside) return refused(`Destination scope ${JSON.stringify(scope)} contains the held grant ${JSON.stringify(inside)}; revoke it first. Nothing ran.`, prepared);
+				}
+				if (!eligible()) return result({ ...base, status: "stale", reason: "The session changed before confirmation; nothing ran." });
+				const outcome = await approve(ctx, "Apply this installer plan once?", plannedApplyDialog(prepared), combined);
+				if (outcome !== "approved") {
+					const reason = { expired: `Approval wait of ${approvalWait} expired; nothing ran.`, cancelled: "Cancelled before approval; nothing ran.", declined: "Declined; nothing ran." }[outcome];
+					return result({ ...base, status: "declined", reason });
+				}
+				if (!eligible()) return result({ ...base, status: "stale", reason: "The session changed during confirmation; nothing ran." });
+				// Every destination scope is leased before anything runs; the finally block unwinds a partial set.
+				for (const root of prepared.worktrees) {
+					if (leases.roots.includes(root)) continue;
+					const lease = await dependencies.acquireLease(root, { sessionId, signal: combined, expectedRoot: root });
+					if (lease.kind === "held") { hold(lease, root); continue; }
+					const detail = lease.kind === "contended"
+						? `Worktree ${JSON.stringify(root)} is held by another live session`
+						: `Worktree lease for ${JSON.stringify(root)} is unavailable: ${lease.detail ?? lease.reason}`;
+					return refused(`${detail}. Nothing ran.`, prepared);
+				}
+				const pool = new IntentPool();
+				for (const { path } of prepared.folders) {
+					if (leases.folders.some((folder) => isWithin(path, folder))) continue;
+					const lease = await (dependencies.acquireFolder ?? acquireFolderLease)(path, { sessionId, signal: combined, expectedDir: path, intentPool: pool, nestedGit: "inventory" });
+					if (lease.kind === "held") { hold(lease, path); continue; }
+					const detail = lease.kind === "contended"
+						? `Folder ${JSON.stringify(path)} overlaps a grant held by another live session${lease.intent ? ` through ${JSON.stringify(lease.intent)}` : ""}`
+						: `Folder lease for ${JSON.stringify(path)} is unavailable: ${lease.detail ?? lease.reason}`;
+					return refused(`${detail}. Nothing ran.`, prepared);
+				}
+				const changed = await recheckPlannedApply(prepared, {}, combined);
+				if (changed || !eligible() || held.some((lease) => lease.alive === false)) {
+					return result({ ...base, status: "stale", reason: `${changed ?? "The session or a destination lease changed before launch"}; nothing ran.` });
+				}
+				return result(await executePlannedApply(prepared, { signal: combined }));
 			} finally {
 				try { await Promise.all(held.map((lease) => lease.release())); }
 				finally {

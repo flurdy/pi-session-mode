@@ -41,6 +41,7 @@
     "lease.ts",
     "package-activation.ts",
     "path.ts",
+    "planned-apply.ts",
     "policy.ts",
     "reservation.ts",
     "scope.ts",
