@@ -455,7 +455,7 @@ test("plan guidance allows resolver-proven local Beads writes beyond cwd without
 	assert.match(text, /Beads writes do not acquire source leases/);
 	assert.match(text, /export, backup and synchronization side effects/);
 	assert.match(text, /\/implement alone does not authorize remote or destructive actions/);
-	assert.match(text, /make beads-sync after fresh explicit confirmation/i);
+	assert.match(text, /run exactly `make beads-sync` as its own Bash call; it opens one native confirmation/i);
 	assert.match(text, /never.*list.*resolver.*triage/i);
 	for (const command of [
 		"bd -C /abs/other-store comments add fixture-1 'git push; rm file > out'",

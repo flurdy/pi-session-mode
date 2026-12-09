@@ -688,7 +688,7 @@ test("lazy shell acquisition keeps blocks for non-repository targets, dedicated 
 	assert.match(outside.reason, /run_admin/);
 	const makePush = await session.tool("bash", { command: "cd api && make push" });
 	assert.match(makePush.reason, /publish_commit/);
-	assert.equal((await session.tool("bash", { command: "make beads-sync" }))?.block, true);
+	assert.equal((await session.tool("bash", { command: "make beads-sync; echo x" }))?.block, true);
 	assert.equal((await session.tool("multi_tool_use.parallel", { tool_uses: [{ recipient_name: "functions.bash", parameters: { command: "touch x" } }] }))?.block, true);
 	assert.deepEqual(session.acquired, [], "refused shell commands take no lease");
 	const holder = await start(); await holder.command("implement", "api");
@@ -704,6 +704,43 @@ test("lazy shell acquisition keeps blocks for non-repository targets, dedicated 
 	await holder.command("plan");
 	assert.equal(await session.tool("bash", { command: "cd api && touch x" }), undefined);
 	assert.deepEqual(session.controller.roots, [join(root, "api")]);
+}));
+
+test("exact make beads-sync asks one native confirmation in plan, lazy and implement sessions and takes no lease", async () => fixture(async (root, start) => {
+	const lazy = await start({});
+	assert.equal(await lazy.tool("bash", { command: "make beads-sync" }), undefined);
+	assert.equal(lazy.confirmations.length, 1);
+	assert.match(lazy.confirmations[0], /Command: make beads-sync/);
+	assert.match(lazy.confirmations[0], /does not inspect the recipe, store set or destinations/);
+	assert.deepEqual(lazy.acquired, [], "approval takes no lease");
+	assert.equal(lazy.controller.state, "lazy");
+
+	const plan = await start();
+	assert.equal(plan.controller.state, "plan");
+	plan.setConfirm(false);
+	const declined = await plan.tool("bash", { command: "make beads-sync" });
+	assert.equal(declined?.block, true);
+	assert.match(declined.reason, /workspace Beads sync declined; nothing ran/);
+	plan.setConfirm(true);
+	assert.equal(await plan.tool("bash", { command: "make beads-sync" }), undefined);
+	assert.equal(plan.controller.state, "plan");
+
+	const implement = await start(); await implement.command("implement", "api");
+	assert.equal(implement.controller.state, "implement");
+	assert.equal(await implement.tool("bash", { command: "make beads-sync" }), undefined);
+	assert.equal(implement.confirmations.length, 1, "a held lease no longer skips the confirmation");
+	const chained = await implement.tool("bash", { command: "make beads-sync; echo x" });
+	assert.equal(chained?.block, true);
+	assert.match(chained.reason, /exactly `make beads-sync`/);
+	const parallel = await implement.tool("multi_tool_use.parallel", { tool_uses: [{ recipient_name: "functions.bash", parameters: { command: "make beads-sync" } }] });
+	assert.equal(parallel?.block, true);
+	assert.equal(implement.confirmations.length, 1, "refused forms open no dialog");
+
+	const headless = await start({}); headless.ctx.hasUI = false;
+	const blocked = await headless.tool("bash", { command: "make beads-sync" });
+	assert.equal(blocked?.block, true);
+	assert.match(blocked.reason, /native TUI confirmation/);
+	assert.deepEqual(headless.confirmations, []);
 }));
 
 test("a lazy shell push acquires its worktree and still needs its own confirmation", async () => fixture(async (root, start) => {

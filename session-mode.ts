@@ -12,7 +12,7 @@ import { LeaseSet, type HeldScopes, type LeaseSetResult, type ScopeSetRequest } 
 import { probeWorktreeLeaseOccupancies } from "./lease-observer.ts";
 import { inventoryHeldLeases, type LeaseInventory, type LeaseInventoryOptions } from "./lease-inventory.ts";
 import { defaultPackageActivationDependencies, activatePreparedPackage, preparePackageActivation, type PackageActivationEvidence, type PackageActivationLaunchOptions, type PackageActivationRequest, type PreparedPackageActivation } from "./package-activation.ts";
-import { guardedToolBlockReason, implementPushCheck, lazyShellTargets, type ImplementPushCheck } from "./policy.ts";
+import { guardedToolBlockReason, implementPushCheck, lazyShellTargets, workspaceSyncCheck, type ImplementPushCheck } from "./policy.ts";
 import { APPROVAL_WAIT_MS, attendedConfirm, ringTerminalBell, type ApprovalOutcome, type AttentionSignal } from "./attention.ts";
 import { scopedWriteBlockReason } from "./scoped-policy.ts";
 import { resolveExplicitFiles, resolveExplicitFolders } from "./file-scope.ts";
@@ -87,6 +87,7 @@ function clock(ms: number): string {
 	if (seconds < 3600) return `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`;
 	return `${Math.floor(seconds / 3600)}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
 }
+const WORKSPACE_SYNC_GUIDANCE = "Workspace Beads synchronization: only on an explicit user request, run exactly `make beads-sync` as its own Bash call; it opens one native confirmation in every guarded state and takes no lease, and other forms stay blocked. Never synchronize during list, resolver or triage workflows.";
 const STATE_META: Record<SessionGuardState, { label: string; tone: "success" | "warning" | "error" }> = {
 	acquiring: { label: "acquiring", tone: "warning" },
 	implement: { label: "implement", tone: "success" },
@@ -931,6 +932,31 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 		return undefined;
 	}
 
+	/** One fresh native confirmation per exact `make beads-sync` call, in plan, lazy and implement sessions alike. */
+	async function confirmWorkspaceSync(ctx: ExtensionContext, command: string, ticket: number): Promise<string | undefined> {
+		const eligible = () => state === "plan" || state === "lazy" || (state === "implement" && leases.live);
+		if (!eligible()) return `Guarded session: workspace Beads sync is unavailable while the session is ${STATE_META[state].label}; nothing ran.`;
+		if (ctx.mode !== "tui" || !ctx.hasUI) return "Guarded session: make beads-sync needs a native TUI confirmation; it is unavailable in RPC, JSON and print modes. Nothing ran.";
+		const started = state;
+		let directory = ctx.cwd;
+		try { directory = await realpath(ctx.cwd); } catch { /* Shown as given; the recipe still runs in the session cwd. */ }
+		const body = [
+			`Command: ${command}`,
+			`Working directory: ${safeDisplay(JSON.stringify(directory))}`,
+			"",
+			"Runs this directory's make beads-sync recipe once. In a project workspace it pulls, then pushes non-force, each unique Beads store through its configured remote, continuing after a failed store.",
+			"This dialog does not inspect the recipe, store set or destinations; review make beads-sync-check first.",
+			"Approving lets this one Bash call run once; nothing is retried and no lease is taken. Its effects are not confined to Beads.",
+		].join("\n");
+		const outcome = await approve(ctx, "Sync workspace Beads stores?", body, ctx.signal);
+		if (outcome !== "approved") {
+			const why = { declined: "declined", expired: `approval expired after ${approvalWait}`, cancelled: "cancelled" }[outcome];
+			return `Guarded session: workspace Beads sync ${why}; nothing ran. Do not retry it automatically.`;
+		}
+		if (!current(ticket) || state !== started || !eligible()) return "Guarded session: the session changed during workspace sync confirmation; nothing ran.";
+		return undefined;
+	}
+
 	function setWorkingMessage(ctx: ExtensionContext, message?: string): void {
 		try { ctx.ui.setWorkingMessage(message); } catch { /* Progress rendering is not an authority boundary. */ }
 	}
@@ -1088,6 +1114,11 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 		if (publicationReason) return { block: true, reason: publicationReason };
 		if (reservation.holder === "admin run" && NATIVE_WRITE_TOOLS.has(event.toolName)) return { block: true, reason: "An administrative run is active; native writes wait until it finishes." };
 		if (state === "unguarded") return;
+		const sync = workspaceSyncCheck(event.toolName, event.input);
+		if (sync) {
+			const syncReason = sync.kind === "block" ? sync.reason : await confirmWorkspaceSync(ctx, sync.command, generation);
+			return syncReason ? { block: true, reason: syncReason } : undefined;
+		}
 		if (writable()) {
 			const acquisitionReason = await acquireWriteTargets(event.toolName, event.input, ctx) ?? await acquireShellTargets(event.toolName, event.input, ctx);
 			if (acquisitionReason) return { block: true, reason: acquisitionReason };
@@ -1121,12 +1152,12 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 	pi.on("before_agent_start", (event) => {
 		if (state === "unguarded") return;
 		const grants = `Exact-file grants: ${boundedScopeList(leases.files)}. Folder grants: ${boundedScopeList(leases.folders)}.`;
-		const common = "Native writes to other non-repository files need explicit /grant-file or /grant-folder confirmation. For administrative or installation work outside held worktrees (for example linking or migrating files under ~/.agents), use run_admin: one native confirmation per exact command, never confined to its declared folders. Never hand terminal commands back to the user or take an unrelated repository lease (by /implement, a native edit or a shell mutation) to run it instead. Shell/script effects are not automatically scoped: never use them as a scope-expansion workaround. Reads, Beads claims, prose and subagent requests do not acquire leases.";
+		const common = "Native writes to other non-repository files need explicit /grant-file or /grant-folder confirmation. For administrative or installation work outside held worktrees (for example linking or migrating files under ~/.agents), use run_admin: one native confirmation per exact command, never confined to its declared folders. Never hand terminal commands back to the user or take an unrelated repository lease (by /implement, a native edit or a shell mutation) to run it instead. Shell/script effects are not automatically scoped: never use them as a scope-expansion workaround. Reads, Beads claims, prose and subagent requests do not acquire leases. " + WORKSPACE_SYNC_GUIDANCE;
 		const guidance = state === "lazy" && writable()
-			? `Lazy implementation: no worktree lease is held yet. ${grants} The first native edit/write acquires only its target's canonical Git worktree, and a recognized shell mutation acquires the worktree of its literal cd/pushd or git -C directory, otherwise cwd; do not ask for /implement for these. Contention or unavailable identity blocks that call and the session stays lazy. ${CONTENTION_GUIDANCE} A shell mutation whose directory has no Git worktree stays blocked, as do make push, workspace sync and writer-subagent requests. ${common}`
+			? `Lazy implementation: no worktree lease is held yet. ${grants} The first native edit/write acquires only its target's canonical Git worktree, and a recognized shell mutation acquires the worktree of its literal cd/pushd or git -C directory, otherwise cwd; do not ask for /implement for these. Contention or unavailable identity blocks that call and the session stays lazy. ${CONTENTION_GUIDANCE} A shell mutation whose directory has no Git worktree stays blocked, as do make push and writer-subagent requests. ${common}`
 			: state === "implement" && leases.live
 			? `Leased worktrees: ${boundedScopeList(leases.roots)}. ${grants} ${leases.roots.length ? `Native edit/write calls can acquire and persist their canonical target worktree leases automatically; do not ask for a redundant /implement command for that supported path. Contention or unavailable identity blocks the write. ${CONTENTION_GUIDANCE} After the task's work is committed and verified, release_scopes returns held worktrees to lazy mode; it refuses dirty worktrees unless their changes are proven unchanged since session startup or the user explicitly allows them.` : "Grant-only sessions cannot auto-acquire worktrees and retain the bounded guarded shell/subagent policy; ask for /implement while idle before repository work."} ${common}`
-			: "[GUARDED SESSION]\nDo not modify source files, Git, package or system state; ask the user to select /implement scopes first. Read-only analysis, safe subagent management and verified direct read-only reviewers are allowed.\nOrdinary local Beads triage means a local mutation in any resolver-proven owning store, not only cwd. Use bd -C <proven directory> for comments, create, update and close without /implement or a worktree lease. If ownership resolution is ambiguous, unavailable or not-found, write nothing; repository-specific tracker rules still win. Beads writes do not acquire source leases.\nVerify effective export, backup and synchronization side effects, not just command syntax or commented config examples. A configured Dolt remote alone does not make a local comment a sync request. Follow the applicable remote/destructive policy separately; /implement alone does not authorize remote or destructive actions. Workspace synchronization uses make beads-sync after fresh explicit confirmation; never synchronize during list, resolver or triage workflows.\nrun_admin and native writes need a writable session: ask the user for /lazy or /implement while idle; never switch modes yourself.";
+			: "[GUARDED SESSION]\nDo not modify source files, Git, package or system state; ask the user to select /implement scopes first. Read-only analysis, safe subagent management and verified direct read-only reviewers are allowed.\nOrdinary local Beads triage means a local mutation in any resolver-proven owning store, not only cwd. Use bd -C <proven directory> for comments, create, update and close without /implement or a worktree lease. If ownership resolution is ambiguous, unavailable or not-found, write nothing; repository-specific tracker rules still win. Beads writes do not acquire source leases.\nVerify effective export, backup and synchronization side effects, not just command syntax or commented config examples. A configured Dolt remote alone does not make a local comment a sync request. Follow the applicable remote/destructive policy separately; /implement alone does not authorize remote or destructive actions. " + WORKSPACE_SYNC_GUIDANCE + "\nrun_admin and native writes need a writable session: ask the user for /lazy or /implement while idle; never switch modes yourself.";
 		return { systemPrompt: `${event.systemPrompt}\n\n${guidance}\nException: save_handoff is a dedicated, fixed-destination handoff save operation available in every guard state without repository leases or /grant-file. Use it for wrap-up; it grants no native write or shell authority. Never substitute a Bash helper when this tool is missing or fails.\nException: publish_commit is the attended exact-commit publication tool, available in every guard state without a source lease. Each push needs its own fresh native confirmation; never ask for /implement to publish, and never fall back to Bash or make pushes when it is missing or refuses.` };
 	});
 	pi.on("session_start", async (event, ctx) => {

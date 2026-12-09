@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { homedir } from "node:os";
-import { guardedToolBlockReason, implementPushCheck, isObviousMutation, lazyShellTargets } from "./policy.ts";
+import { guardedToolBlockReason, implementPushCheck, isObviousMutation, lazyShellTargets, workspaceSyncCheck } from "./policy.ts";
 
 test("guarded Bash recognizes standalone database help without exempting larger commands", () => {
 	for (const command of ["bd dolt push --help", "bd migrate -h", "dolt sql --help", "dolt fetch --help"]) assert.equal(isObviousMutation(command), false, command);
@@ -261,6 +261,27 @@ test("guarded workspace synchronization blocks mutations but permits previews an
 		"make beads-sync-check", "project-workspace beads-sync --workspace /workspace --dry-run",
 		"echo 'make beads-sync'", "bd -C /store comments add fixture-1 'make beads-sync'",
 	]) assert.equal(guardedToolBlockReason("bash", { command }), undefined, command);
+});
+
+test("only the exact standalone make beads-sync is offered a native confirmation", () => {
+	for (const command of ["make beads-sync", "  make beads-sync\n"]) {
+		assert.deepEqual(workspaceSyncCheck("bash", { command }), { kind: "confirm", command: "make beads-sync" }, command);
+	}
+	for (const command of [
+		"make beads-sync; echo x", "make beads-sync && echo done", "gmake beads-sync", "make -C /workspace beads-sync",
+		"make beads-sync REMOTE=other", "make 'beads-sync'", "env -C /workspace make beads-sync", "command make beads-sync",
+		"bash -lc 'make beads-sync'", "project-workspace beads-sync --workspace .", "make beads-sync-check; make beads-sync",
+	]) {
+		const check = workspaceSyncCheck("bash", { command });
+		assert.equal(check?.kind, "block", command);
+		assert.match(check && "reason" in check ? check.reason : "", /exactly `make beads-sync`/, command);
+	}
+	const parallel = workspaceSyncCheck("multi_tool_use.parallel", { tool_uses: [{ recipient_name: "functions.bash", parameters: { command: "make beads-sync" } }] });
+	assert.equal(parallel?.kind, "block");
+	for (const command of ["make beads-sync-check", "project-workspace beads-sync --workspace . --dry-run", "echo 'make beads-sync'", "make sync", "git status"]) {
+		assert.equal(workspaceSyncCheck("bash", { command }), undefined, command);
+	}
+	assert.equal(workspaceSyncCheck("read", { path: "Makefile" }), undefined);
 });
 
 test("guarded sessions treat make push recipes as remote Git mutations", () => {

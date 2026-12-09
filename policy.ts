@@ -37,7 +37,9 @@ const READ_ONLY_SUBAGENT_ACTIONS = new Set([
 ]);
 
 const READ_ONLY_SUPERVISOR_ACTIONS = new Set(["list", "pending", "status"]);
-const GUARDED_MUTATION_REASON = "Guarded session: obvious source, Git, package, system, or raw destructive/remote Beads command blocked. Source/Git/package/system changes need /implement scopes; /implement alone does not authorize destructive or remote actions. Local Beads triage needs no source lease; pass prose as literal quoted arguments. Workspace synchronization uses make beads-sync after fresh explicit confirmation.";
+const GUARDED_MUTATION_REASON = "Guarded session: obvious source, Git, package, system, or raw destructive/remote Beads command blocked. Source/Git/package/system changes need /implement scopes; /implement alone does not authorize destructive or remote actions. Local Beads triage needs no source lease; pass prose as literal quoted arguments. Workspace Beads synchronization runs exactly `make beads-sync` as its own Bash call, after its native confirmation.";
+const WORKSPACE_SYNC_COMMAND = "make beads-sync";
+const WORKSPACE_SYNC_REASON = "Guarded session: workspace Beads synchronization needs its own native confirmation. Run exactly `make beads-sync` as a single Bash call from the workspace root, without chaining, wrappers, options or variables; other forms stay blocked. Nothing ran.";
 const MAKE_PUSH_REASON = "Guarded session: make push recipes are remote Git mutations that publish whatever tip exists at run time. Publish one exact, freshly confirmed commit with publish_commit instead; do not request /implement for publication or use Bash/make push fallbacks.";
 const SUBAGENT_BLOCK_REASON = "Guarded session: this subagent operation may launch or control a writer in the current worktree. Use a verified read-only agent or switch to /implement.";
 
@@ -498,6 +500,27 @@ export function implementPushCheck(toolName: string, input: unknown, depth = 0):
 	const pushes: string[][] = [];
 	hasCommand(command, (words) => { const args = gitPushArgs(words); if (args) pushes.push(args); return false; });
 	return pushes.length ? { kind: "confirm", command, risky: RISKY_PUSH_FORMS.filter(([, matches]) => pushes.flat().some(matches)).map(([form]) => form) } : undefined;
+}
+
+export type WorkspaceSyncCheck = { kind: "block"; reason: string } | { kind: "confirm"; command: string };
+
+/**
+ * Workspace Beads synchronization in every guarded state. Only the exact standalone command is offered
+ * a native confirmation; every other recognized form, including one inside a parallel wrapper, stays
+ * blocked. Word-based and bounded: renamed targets and scripts that sync are not seen.
+ */
+export function workspaceSyncCheck(toolName: string, input: unknown, depth = 0): WorkspaceSyncCheck | undefined {
+	if (toolName === "multi_tool_use.parallel") {
+		if (!isRecord(input) || !Array.isArray(input.tool_uses) || depth >= MAX_PARALLEL_DEPTH) return undefined;
+		for (const nested of input.tool_uses) {
+			if (!isRecord(nested) || typeof nested.recipient_name !== "string") continue;
+			if (workspaceSyncCheck(normalizedNestedToolName(nested.recipient_name), nested.parameters, depth + 1)) return { kind: "block", reason: WORKSPACE_SYNC_REASON };
+		}
+		return undefined;
+	}
+	const command = toolName === "bash" && isRecord(input) ? input.command : undefined;
+	if (typeof command !== "string" || !hasCommand(command, isWorkspaceSyncCommand)) return undefined;
+	return command.trim() === WORKSPACE_SYNC_COMMAND ? { kind: "confirm", command: WORKSPACE_SYNC_COMMAND } : { kind: "block", reason: WORKSPACE_SYNC_REASON };
 }
 
 const CHANGE_DIRECTORY = new Set(["cd", "pushd"]);

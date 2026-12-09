@@ -40,7 +40,7 @@ Lazy separates implementation intent from held scope. A lazy session holds no wo
 
 Contention, unavailable identity, cancellation or an ungranted non-repository target blocks that write and keeps the session lazy; lazy never escalates to `conflict` because no lease was held. Reads, unblocked Bash, Beads claims, prose, model-supplied paths and subagent requests never acquire roots. While no worktree is held, lazy applies the file-only boundary: the bounded guarded Bash, package, Git, system and writer-subagent policy, with verified read-only reviewers permitted.
 
-**Shell-first work.** A lazy session holding no worktree treats a Bash command that this policy blocks only as an ordinary recognized mutation as a dynamic acquisition trigger instead. Its directories come from literal `cd`/`pushd` arguments (tracked along the chain) and `git -C` arguments, including constant `bash -c` payloads; without any, the session cwd. A directory with expansions, globs or `-` stands for the cwd. Each directory resolves to its canonical owning worktree, and all are acquired as one transaction through the same deadline, identity, revision, contention-wait, rollback and persistence path as a native write. The call then runs under the ordinary implementation boundary, so a [raw push](#attended-publication) still needs its own confirmation. A directory with no owning worktree keeps the block, and administrative or installation work outside worktrees uses `run_admin`. `make push`, workspace sync, panel and non-exact release-state shapes, writer subagents and Bash inside parallel wrappers keep their refusals. Once any worktree is held, Bash acquires nothing further.
+**Shell-first work.** A lazy session holding no worktree treats a Bash command that this policy blocks only as an ordinary recognized mutation as a dynamic acquisition trigger instead. Its directories come from literal `cd`/`pushd` arguments (tracked along the chain) and `git -C` arguments, including constant `bash -c` payloads; without any, the session cwd. A directory with expansions, globs or `-` stands for the cwd. Each directory resolves to its canonical owning worktree, and all are acquired as one transaction through the same deadline, identity, revision, contention-wait, rollback and persistence path as a native write. The call then runs under the ordinary implementation boundary, so a [raw push](#attended-publication) still needs its own confirmation. A directory with no owning worktree keeps the block, and administrative or installation work outside worktrees uses `run_admin`. `make push`, panel and non-exact release-state shapes, writer subagents and Bash inside parallel wrappers keep their refusals; workspace Beads sync takes no lease and uses its own [confirmation](#workspace-beads-synchronization). Once any worktree is held, Bash acquires nothing further.
 
 The directory choice is a heuristic for which worktree to coordinate, not a confinement of the command's effects: `touch /tmp/x` with no `cd` leases the cwd worktree and then runs. Explicit `/implement <root>` remains available to pre-select roots. Never hand commands back to the user or take an unrelated repository lease to run administrative work.
 
@@ -82,12 +82,25 @@ backup, hook and synchronization settings and actual side effects, not commented
 local-looking command syntax. Effects beyond local tracking require their own applicable
 authority; `/implement` alone does not authorize remote or destructive actions.
 
-Synchronization belongs to the workspace tooling, not this extension. Where available, use
-`make beads-sync-check` for a local preview and `make beads-sync` only after fresh explicit human
-confirmation of that workspace operation. Guarded and file-only sessions block recognizable
-`make beads-sync` and `project-workspace beads-sync` invocations; the check target and explicit
-`--dry-run` remain available. Raw Dolt remote commands, force, conflict resolution, migration,
-bootstrap, remote changes, backup publication and source Git remain guarded. Never synchronize
+### Workspace Beads synchronization
+
+Synchronization belongs to the workspace tooling, not this extension; the extension only gates
+its invocation. Use `make beads-sync-check` for a local preview, then run `make beads-sync` on an
+explicit request. The same rule applies in plan, lazy, file-only and implement sessions:
+
+- A Bash call that is exactly `make beads-sync` opens one native TUI confirmation with the command
+  and canonical working directory, using the shared [approval wait](#attended-approval-dialogs).
+  Only Yes lets that one call run; decline, expiry, Esc and cancellation run nothing, and nothing
+  is retried. The session state is rechecked after approval. No lease is taken or required.
+- Every other recognized form is blocked without a dialog: chained or wrapped commands, `gmake`,
+  `make -C`, extra goals or variables, `project-workspace beads-sync`, and any form inside a
+  parallel tool wrapper. A held worktree lease no longer lets these run unconfirmed.
+- RPC, JSON and print modes, and the acquiring, conflict and lost states, block without a dialog.
+
+The dialog does not inspect the recipe, store set or destinations: the workflow that asks for sync
+owns that review and its preview. The check target and explicit `--dry-run` stay ungated. Raw Dolt
+remote commands, force, conflict resolution, migration, bootstrap, remote changes, backup
+publication and source Git remain guarded, and `run_admin` still refuses sync. Never synchronize
 during reads or local triage. Renamed targets, aliases and arbitrary script side effects remain
 outside the bounded shell check; they are not authorization workarounds.
 
@@ -125,7 +138,8 @@ sandbox. Writer subagents remain outside it.
 ## Attended approval dialogs
 
 Approval dialogs for `/grant-file`, `/grant-folder`, `run_admin`, `activate_pi_package`,
-handoff overwrite and [raw pushes while a lease is held](#attended-publication) share one bounded wait of **10 minutes**, shown as a countdown. This is the time
+handoff overwrite, [raw pushes while a lease is held](#attended-publication) and
+[workspace Beads sync](#workspace-beads-synchronization) share one bounded wait of **10 minutes**, shown as a countdown. This is the time
 the dialog waits for an answer. It is separate from `run_admin`'s `timeoutSeconds` execution deadline.
 Only an explicit approval authorizes anything. Decline, expiry, Esc and turn cancellation all run
 nothing, take no lease and are never retried automatically. Each operation's post-approval

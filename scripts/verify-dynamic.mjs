@@ -352,10 +352,13 @@ try {
 		await first.roots([]);
 		console.log("Release-state RPC PASS: actual native Bash in plan mode, real helper read plus manager and maintenance updates on an ignored fixture state file, helper conflict/owner refusals, non-exact shapes refused before dispatch, no source leases.");
 	} else console.log("Release-state RPC SKIP: set RELEASE_STATE_HELPER for cross-repository bookkeeping coverage.");
-	for (const [index, command] of ["make beads-sync", "project-workspace beads-sync --workspace ."].entries()) {
+	for (const [index, [command, reason]] of [
+		["make beads-sync", /needs a native TUI confirmation; it is unavailable in RPC/],
+		["project-workspace beads-sync --workspace .", /Run exactly `make beads-sync`/],
+	].entries()) {
 		const denied = await first.turn(`sync-denied-${index}`, [{ name: "bash", arguments: { command } }]);
 		assert.equal(denied.length, 1); assert.equal(denied[0].isError, true);
-		assert.match(JSON.stringify(denied[0].result), /command blocked/i);
+		assert.match(JSON.stringify(denied[0].result), reason);
 	}
 	await absent(syncDispatched);
 	assert.deepEqual(await readdir(panelArtifacts), beforePanelArtifacts);
