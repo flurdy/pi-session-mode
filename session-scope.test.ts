@@ -826,7 +826,9 @@ test("an accepted contention wait acquires the released worktree, then allows th
 	assert.equal(session.selections.length, 1);
 	const [offer] = session.selections;
 	assert.match(offer.title, /api.*held by another live session/);
+	assert.match(offer.title, /Press Enter to start the highlighted wait/);
 	assert.match(offer.title, /proceeds without asking again/);
+	assert.match(offer.title, /Time left to choose:$/);
 	assert.deepEqual(offer.options, ["Wait up to 0:05 (default)", "Wait up to 2:00", "Wait up to 4:00", "Stop: block this write"]);
 	assert.equal(offer.timeout, 60_000); assert.ok(offer.signal);
 	assert.equal(session.controller.state, "lazy", "waiting changes no state");
@@ -847,25 +849,40 @@ test("an accepted contention wait acquires the released worktree, then allows th
 test("declined, dismissed and dialog-less contention blocks at once without retrying", async () => fixture(async (_root, start) => {
 	const holder = await start(); await holder.command("implement", "api");
 	const session = await start({});
-	for (const [answer, label] of [[choose(STOP), "stop"], [async () => undefined, "dismissed"], [async () => "Wait up to 8:00:00", "unoffered answer"]] as const) {
+	for (const [answer, label] of [[choose(STOP), "Stop selected"], [async () => undefined, "offer dismissed"], [async () => "Wait up to 8:00:00", "unrecognized choice"], [async () => { throw new Error("dialog failed"); }, "offer unavailable"]] as const) {
 		session.setSelect(answer);
 		const attempts = session.acquired.length;
 		const blocked = await session.tool("write", { path: "api/new", content: label });
 		assert.equal(blocked?.block, true, label);
-		assert.match(blocked.reason, /held by another live session \(the offered wait was not accepted\)/, label);
+		assert.ok(blocked.reason.includes(label), blocked.reason);
+		assert.match(blocked.reason, /No write is pending/);
 		assert.equal(session.acquired.length, attempts + 1, `${label} makes no retry`);
 	}
-	assert.equal(session.selections.length, 3);
+	assert.equal(session.selections.length, 4);
 	session.setSelect(choose(WAIT));
 	session.ctx.hasUI = false;
 	const headless = await session.tool("write", { path: "api/new", content: "z" });
 	assert.equal(headless?.block, true); assert.doesNotMatch(headless.reason, /offered wait/);
-	assert.equal(session.selections.length, 3, "headless sessions are never offered a wait");
+	assert.equal(session.selections.length, 4, "headless sessions are never offered a wait");
 	assert.equal(session.controller.state, "lazy");
 	assert.deepEqual(session.controller.roots, []);
 	assert.deepEqual(session.pi.entries, []);
 	const prompt = await session.pi.handlers.get("before_agent_start")?.({ systemPrompt: "base" }, session.ctx);
 	assert.match(prompt.systemPrompt, /offered a bounded wait; if the write is still blocked, report it rather than retrying/);
+}));
+
+test("an offer unanswered at its deadline blocks without polling", async (t) => fixture(async (_root, start) => {
+	const holder = await start(); await holder.command("implement", "api");
+	const session = await start({});
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	session.setSelect(async (_title: string, _options: string[], opts: DialogOptions) => { now += opts.timeout!; return undefined; });
+	const blocked = await session.tool("write", { path: "api/new", content: "x" });
+	assert.equal(blocked?.block, true);
+	assert.match(blocked.reason, /no wait confirmed by the 1:00 offer deadline/);
+	assert.match(blocked.reason, /No write is pending/);
+	assert.equal(session.acquired.length, 1);
+	assert.deepEqual(session.controller.roots, []);
 }));
 
 test("an unreleased worktree ends the wait at its bound and leaves the holder untouched", async () => fixture(async (root, start) => {
@@ -943,13 +960,14 @@ test("turn cancellation and shutdown end a wait or an open offer promptly", asyn
 	await until(() => session.acquired.length >= 2, "waiting");
 	turn.abort();
 	const cancelled = await pending;
-	assert.equal(cancelled?.block, true); assert.match(cancelled.reason, /cancelled/);
+	assert.equal(cancelled?.block, true); assert.match(cancelled.reason, /wait was cancelled.*No write is pending/);
 	session.ctx.signal = undefined;
 	session.setSelect((_title: string, _options: string[], opts: DialogOptions) => new Promise<undefined>((resolve) => opts.signal?.addEventListener("abort", () => resolve(undefined), { once: true })));
 	const offered = session.tool("write", { path: "api/new", content: "y" });
 	await until(() => session.selections.length === 2, "second offer");
 	await session.pi.handlers.get("session_shutdown")?.({}, session.ctx);
-	assert.equal((await offered)?.block, true);
+	const stopped = await offered;
+	assert.equal(stopped?.block, true); assert.match(stopped.reason, /offer was cancelled.*No write is pending/);
 	assert.deepEqual(session.controller.roots, []);
 	assert.deepEqual(session.pi.entries, []);
 	await stillHeld(root, join(root, "api"));

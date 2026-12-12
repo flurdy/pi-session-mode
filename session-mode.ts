@@ -1071,17 +1071,26 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 		const turn = ctx.signal ? AbortSignal.any([ctx.signal, stop.signal]) : stop.signal;
 		// The attended phase replaces the ten-second preflight deadline; each retry keeps its own.
 		track(turn);
+		const stopChoice = "Stop: block this write";
 		const waits = budgetsMs.map((budget, index) => `Wait up to ${clock(budget)}${index === 0 ? " (default)" : ""}`);
 		try {
 			let choice: string | undefined;
+			const offeredAt = performance.now();
 			try {
 				(dependencies.attention ?? ringTerminalBell)(ctx);
 				choice = await ctx.ui.select(
-					`Worktree ${safeDisplay(JSON.stringify(initial.root))} is held by another live session. Wait for all requested worktrees? If they free up in time, this write proceeds without asking again, even while you are away. Esc cancels the wait.`,
-					[...waits, "Stop: block this write"], { timeout: WAIT_OFFER_TIMEOUT_MS, signal: turn });
-			} catch { choice = undefined; }
-			const selected = choice === undefined ? -1 : waits.indexOf(choice);
-			if (selected < 0) return { result: initial, reason: "the offered wait was not accepted" };
+					`Worktree ${safeDisplay(JSON.stringify(initial.root))} is held by another live session. Press Enter to start the highlighted wait, or Esc to block this write. If all requested worktrees free up during the wait, this write proceeds without asking again. No answer blocks the write.\nTime left to choose:`,
+					[...waits, stopChoice], { timeout: WAIT_OFFER_TIMEOUT_MS, signal: turn });
+			} catch { return { result: initial, reason: turn.aborted ? "wait offer was cancelled" : "wait offer unavailable" }; }
+			if (turn.aborted) return { result: initial, reason: "wait offer was cancelled" };
+			if (choice === undefined) {
+				// Pi returns undefined for both Esc and timeout; report the observed deadline, not a guessed keypress.
+				const reason = performance.now() - offeredAt >= WAIT_OFFER_TIMEOUT_MS
+					? `no wait confirmed by the ${clock(WAIT_OFFER_TIMEOUT_MS)} offer deadline` : "wait offer dismissed without confirmation";
+				return { result: initial, reason };
+			}
+			const selected = waits.indexOf(choice);
+			if (selected < 0) return { result: initial, reason: choice === stopChoice ? "Stop selected" : "unrecognized choice" };
 			const budgetMs = budgetsMs[selected], pollMs = contentionPollMs(budgetMs, minPollMs);
 			const budget = AbortSignal.timeout(budgetMs), deadline = Date.now() + budgetMs;
 			const waiting = AbortSignal.any([turn, budget]);
@@ -1186,13 +1195,13 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 				selection = candidate; lastFailure = undefined;
 				setState(ctx, activeState());
 			}
-			if (!eligible()) return "Scope changed or tool cancelled during acquisition; write blocked.";
+			if (!eligible()) return `Scope changed or tool cancelled during acquisition${waited ? ` (${waited})` : ""}; write blocked. No write is pending.`;
 			if (result.kind !== "held") {
 				lastFailure = { requested: roots, result };
 				const detail = result.kind === "contended" && "root" in result
 					? `Worktree ${JSON.stringify(result.root)} is held by another live session${waited ? ` (${waited})` : ""}`
 					: `${result.kind}${"detail" in result ? `: ${result.detail}` : ""}`;
-				return safeDisplay(`Dynamic lease acquisition blocked for ${boundedScopeList(roots)}: ${detail.slice(0, 2000)}. ${lazy ? "The session remains lazy with no new worktree lease." : "Existing valid scopes are retained."}`);
+				return safeDisplay(`Dynamic lease acquisition blocked for ${boundedScopeList(roots)}: ${detail.slice(0, 2000)}. No write is pending. ${lazy ? "The session remains lazy with no new worktree lease." : "Existing valid scopes are retained."}`);
 			}
 		} catch (error) {
 			const title = label === "shell" ? "Shell" : "Native-write";

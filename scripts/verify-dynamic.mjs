@@ -196,7 +196,7 @@ try {
 	let offers = first.events.length;
 	results = await first.turn("contention", [write("repos/web/blocked")]);
 	assert.equal(results[0].isError, true); await absent(join(repos.web, "blocked"));
-	assert.match(JSON.stringify(results[0].result), /the offered wait was not accepted/);
+	assert.match(JSON.stringify(results[0].result), /Stop selected.*No write is pending/);
 	const offer = first.events.slice(offers).find(isOffer);
 	assert.match(offer.title, /held by another live session/); assert.equal(offer.timeout, 60000);
 	await first.roots([work, repos.api]);
