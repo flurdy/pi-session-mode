@@ -71,7 +71,7 @@ test("prepare binds canonical writes, script digest and a clean repository; rech
 		], "nested declarations collapse to the outermost folder");
 		assert.equal(prepared.repository?.root, repo);
 		assert.equal(prepared.repository?.head, execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim());
-		const dialog = adminRunDialog(prepared);
+		const dialog = adminRunDialog(prepared).summary;
 		assert.match(dialog, /effects are not confined/);
 		assert.match(dialog, /echo prepared/);
 		assert.equal(await recheckAdminRun(prepared), undefined);
@@ -92,37 +92,26 @@ test("the dialog leads with purpose, command and destructive flags and keeps eve
 	try {
 		const writes = [join(home, ".agents", "handoffs"), join(home, ".claude", "handoffs")];
 		const short = await prepareAdminRun({ purpose: "Move handoffs", cwd: repo, writes, script: "set -eu\nrm -rf ~/.claude/handoffs/archive\n" });
-		const lines = adminRunDialog(short).split("\n");
-		const at = (pattern: RegExp) => lines.findIndex((line) => pattern.test(line));
-		assert.equal(lines[0], "Purpose: Move handoffs");
-		assert.ok(at(/set -eu/) > 0 && at(/set -eu/) < 5, "a short script is visible within the first lines");
-		assert.ok(at(/rm -rf/) < 5);
-		assert.equal(lines[at(/^Working directory:/) - 1], "", "where it runs is set apart from what runs");
-		const details = at(/^Details:$/);
-		assert.ok(details > 0, "low-value facts move to a trailing details block");
-		for (const decisive of [/^Flagged destructive commands:$/, /^Working directory:/, /^Declared folders:/, /Approving runs exactly this command once/]) {
-			assert.ok(at(decisive) >= 0 && at(decisive) < details, String(decisive));
-		}
+		const { summary, details } = adminRunDialog(short);
+		assert.match(summary, /^Purpose: Move handoffs\nBash script .*\n│ set -eu\n│ rm -rf/);
+		for (const fact of ["Flagged destructive commands:", repo, ...writes, "(missing)", "(exists)", "not confined"]) assert.ok(summary.includes(fact), fact);
 		if (short.command.kind !== "script") assert.fail("expected a script");
 		const head = short.repository!.head;
-		for (const detail of [`at ${head.slice(0, 12)}, clean`, "Timeout: 120s", "Stdin is closed", "coordination", "(missing)", "(exists)", "PATH tools"]) {
-			assert.ok(lines.some((line) => line.includes(detail)), detail);
+		for (const fact of [`at ${head.slice(0, 12)}, clean`, "Timeout: 120s", "Stdin is closed", "PATH tools", short.command.shell]) {
+			assert.ok(details.includes(fact) && !summary.includes(fact), fact);
 		}
-		for (const noise of [short.command.sha256, short.command.shell, head]) assert.ok(!lines.some((line) => line.includes(noise)), `hidden: ${noise}`);
-		assert.ok(at(/Timeout/) > details && at(/^ {2}Repository:/) > details);
-		assert.equal(lines.filter((line) => /not confined|not confinement/.test(line)).length, 1, "one confinement caveat");
-		assert.equal(lines.filter((line) => line.includes("set -eu")).length, 1, "a short script is shown once");
+		for (const noise of [short.command.sha256, head]) assert.ok(!(summary + details).includes(noise));
+		assert.doesNotMatch(details, /not confined|set -eu/);
 
 		const body = Array.from({ length: 30 }, (_, index) => `echo step-${index + 1}`).join("\n");
-		const long = adminRunDialog(await prepareAdminRun({ purpose: "Long", cwd: repo, writes, script: body })).split("\n");
-		assert.ok(long.slice(0, 15).some((line) => /… 18 more lines; full script at the end/.test(line)), "a long script is previewed with a visible remainder count");
-		assert.ok(long.findIndex((line) => line.endsWith("echo step-30")) > long.indexOf("Details:"), "the full script still follows");
-		for (let step = 1; step <= 30; step++) assert.ok(long.some((line) => line.endsWith(`echo step-${step}`)), `step ${step}`);
+		const long = adminRunDialog(await prepareAdminRun({ purpose: "Long", cwd: repo, writes, script: body }));
+		assert.deepEqual(long.summary.split("\n").filter((line) => line.startsWith("│ ")), body.split("\n").map((line) => `│ ${line}`));
+		assert.doesNotMatch(long.details, /step-/);
 
-		const argv = adminRunDialog(await prepareAdminRun({ purpose: "Argv", cwd: repo, writes, argv: ["git", "--version", "two words"] })).split("\n");
-		assert.equal(argv[1], "Command: git --version 'two words'");
-		assert.ok(argv.indexOf("Details:") < argv.findIndex((line) => line.includes('["git","--version","two words"]')), "exact argv stays in the details");
-		assert.ok(argv.some((line) => /^ {2}Executable: ".*\/git"$/.test(line)));
+		const argv = adminRunDialog(await prepareAdminRun({ purpose: "Argv", cwd: repo, writes, argv: ["git", "--version", "two words"] }));
+		assert.equal(argv.summary.split("\n")[1], "Command: git --version 'two words'");
+		assert.ok(argv.details.includes('["git","--version","two words"]'));
+		assert.match(argv.details, /^Executable: ".*\/git"$/m);
 	} finally { await cleanup(); }
 });
 
@@ -170,9 +159,9 @@ test("backup continuation accepts copied Git directories and gitfiles as disclos
 		await writeFile(join(backup, "linked", ".git"), "gitdir: /missing/backup-metadata\n");
 		const next = await prepareAdminRun({ purpose: "Continue backup", cwd: base, writes: [backup], script: `printf continued > '${join(backup, "continued")}'` });
 		const dialog = adminRunDialog(next);
-		assert.match(dialog, /Nested Git repositories/);
-		assert.ok(dialog.includes(join(backup, "tree")));
-		assert.ok(dialog.includes(join(backup, "linked")));
+		assert.match(dialog.summary, /Nested Git repositories/);
+		assert.ok(dialog.details.includes(join(backup, "tree")));
+		assert.ok(dialog.details.includes(join(backup, "linked")));
 		assert.equal(await recheckAdminRun(next), undefined);
 		assert.equal((await executeAdminRun(next)).status, "ok");
 		assert.equal(await readFile(join(backup, "continued"), "utf8"), "continued");
@@ -257,8 +246,8 @@ test("large nested inventories disclose a capped list and check every root", asy
 		});
 		assert.equal(checked, 35);
 		assert.equal(prepared.writes[0]?.nestedRepositories.length, 35);
-		assert.match(adminRunDialog(prepared), /Nested Git repositories \(35/);
-		assert.match(adminRunDialog(prepared), /15 more; all included/);
+		assert.match(adminRunDialog(prepared).summary, /Nested Git repositories \(35/);
+		assert.match(adminRunDialog(prepared).details, /15 more; all included/);
 	} finally { await cleanup(); }
 });
 

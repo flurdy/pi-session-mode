@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { APPROVAL_WAIT_MS, attendedConfirm, ringTerminalBell } from "./attention.ts";
+import { reviewDialog, type Review } from "./fixtures/approval.ts";
 
 type ConfirmOptions = { timeout?: number; signal?: AbortSignal };
 function dialogContext(answer: (options: ConfirmOptions) => Promise<boolean>, mode = "tui") {
@@ -53,6 +54,48 @@ test("turn cancellation is reported as cancelled and never approves", async () =
 	const closed = dialogContext(async () => { shown = true; return true; });
 	assert.equal(await attendedConfirm(closed.ctx, "Title", "Body", { signal: turn.signal, attention: () => undefined }), "cancelled");
 	assert.equal(shown, false, "an already-cancelled turn shows no dialog");
+});
+
+function pagedApproval(review: (dialog: Review) => void, waitMs = APPROVAL_WAIT_MS) {
+	const { ctx } = dialogContext(async () => assert.fail("unexpected second dialog"));
+	Object.assign(ctx.ui, { custom: reviewDialog(review) });
+	const lines = Array.from({ length: 28 }, (_, i) => `│ echo step-${i + 1}`);
+	return attendedConfirm(ctx, "Run this command once?", { summary: lines.join("\n"), details: "Binding" }, { waitMs, attention: () => undefined });
+}
+
+test("oversize decisions require paging to the end; resize restarts review and tiny screens cannot approve", async () => {
+	const outcome = await pagedApproval(({ screen, key, answered }) => {
+		assert.match(screen(28, 12), /Enlarge/);
+		key("\r");
+		assert.equal(answered(), false);
+		assert.match(screen(40, 24), /→ review/);
+		key("\r");
+		assert.equal(answered(), false);
+		key("\x1b[C");
+		assert.doesNotMatch(screen(), /step-1\n/);
+		assert.match(screen(48, 24), /step-1\n/);
+		const pages = [screen()];
+		while (!pages.at(-1)!.includes("step-28")) {
+			assert.ok(pages.length < 5);
+			key("\x1b[C");
+			pages.push(screen());
+		}
+		assert.deepEqual([...pages.join("\n").matchAll(/step-(\d+)/g)].map((m) => Number(m[1])), Array.from({ length: 28 }, (_, i) => i + 1));
+		key("\r");
+	});
+	assert.equal(outcome, "approved");
+});
+
+test("Esc and the original countdown still dismiss while reading details", async () => {
+	assert.equal(await pagedApproval(({ screen, key }) => {
+		key("\t");
+		assert.match(screen(), /Binding/);
+		key("\x1b");
+	}), "declined");
+	assert.equal(await pagedApproval(({ screen, key }) => {
+		key("\t");
+		assert.match(screen(), /\(1s\)/);
+	}, 50), "expired");
 });
 
 test("the terminal bell is content-free and only written to an interactive TUI", () => {

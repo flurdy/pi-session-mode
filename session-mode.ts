@@ -14,6 +14,7 @@ import { probeWorktreeLeaseOccupancies } from "./lease-observer.ts";
 import { inventoryHeldLeases, type LeaseInventory, type LeaseInventoryOptions } from "./lease-inventory.ts";
 import { defaultPackageActivationDependencies, activatePreparedPackage, preparePackageActivation, type PackageActivationEvidence, type PackageActivationLaunchOptions, type PackageActivationRequest, type PreparedPackageActivation } from "./package-activation.ts";
 import { guardedToolBlockReason, implementPushCheck, lazyShellTargets, workspaceSyncCheck, type ImplementPushCheck } from "./policy.ts";
+import type { ApprovalBody } from "./approval-dialog.ts";
 import { APPROVAL_WAIT_MS, attendedConfirm, ringTerminalBell, type ApprovalOutcome, type AttentionSignal } from "./attention.ts";
 import { scopedWriteBlockReason } from "./scoped-policy.ts";
 import { resolveExplicitFiles, resolveExplicitFolders } from "./file-scope.ts";
@@ -179,7 +180,7 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 	pi.registerFlag("lease-roots", { description: "Explicit worktree roots as a JSON array; overrides restored scopes", type: "string" });
 
 	const approvalWait = clock(dependencies.approvalWaitMs ?? APPROVAL_WAIT_MS);
-	const approve = (ctx: ExtensionContext, title: string, message: string, signal?: AbortSignal): Promise<ApprovalOutcome> =>
+	const approve = (ctx: ExtensionContext, title: string, message: string | ApprovalBody, signal?: AbortSignal): Promise<ApprovalOutcome> =>
 		attendedConfirm(ctx, title, message, { ...(signal ? { signal } : {}), waitMs: dependencies.approvalWaitMs, attention: dependencies.attention });
 	function notify(ctx: ExtensionContext, text: string, level: "info" | "warning" | "error" = "info"): void {
 		const escaped = safeDisplay(text.slice(0, 12_000));
@@ -877,7 +878,7 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 					if (inside) return refused(`Declared folder ${JSON.stringify(path)} contains the held grant ${JSON.stringify(inside)}; revoke it first. Nothing ran.`, prepared);
 				}
 				if (!eligible()) return result({ ...adminRunReceiptBase(prepared), status: "stale", reason: "The session changed before confirmation; nothing ran." });
-				const outcome = await approve(ctx, "Run administrative command once?", adminRunDialog(prepared), combined);
+				const outcome = await approve(ctx, "Run this command once?", adminRunDialog(prepared), combined);
 				if (outcome !== "approved") {
 					const reason = { expired: `Approval wait of ${approvalWait} expired; nothing ran.`, cancelled: "Cancelled before approval; nothing ran.", declined: "Declined; nothing ran." }[outcome];
 					return result({ ...adminRunReceiptBase(prepared), status: "declined", reason });

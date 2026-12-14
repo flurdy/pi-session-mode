@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { access, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { Type } from "typebox";
+import { fullText, selectApproval, type ApprovalBody } from "./approval-dialog.ts";
 import { ringTerminalBell } from "./attention.ts";
 import { probeWorktreeLeaseOccupancies, type WorktreeLeaseOccupancy } from "./lease-observer.ts";
 import { OperationReservation } from "./reservation.ts";
@@ -337,33 +338,33 @@ export async function executePublication(
 	});
 }
 
-function occupancyLine(observations: WorktreeLeaseOccupancy[]): string {
-	const kind = observations.length === 1 ? observations[0]!.kind : "unavailable";
-	const state = kind === "held" ? "held by another local Pi session"
-		: kind === "free" ? "none observed by local Pi"
-		: "observation unavailable";
-	return `Writer lease: ${state} (advisory; this publication does not take or need a source lease)`;
-}
-
-function dialog(prepared: PreparedPublication, occupancy: string): string {
-	const { identity, display } = prepared;
-	const lines = [
-		`Publish ${safeDisplay(basename(identity.root))} ${safeDisplay(identity.branch)} → ${identity.remote}?`,
-		`Worktree: ${safeDisplay(JSON.stringify(identity.root))}`,
-		`Branch: ${safeDisplay(identity.branch)}`,
+function dialog({ identity, display }: PreparedPublication, occupancy: WorktreeLeaseOccupancy["kind"]): ApprovalBody {
+	const summary = [
+		`Push ${safeDisplay(basename(identity.root))} → ${identity.remote} · ${display.commitCount} ahead`,
+		identity.destination,
+		identity.ref,
 		`Commit: ${identity.commit}`,
-		`Destination: ${identity.remote} ${identity.destination} ${identity.ref}`,
+		"May trigger CI or deployment.",
+		"No force, tags or retry.",
+	];
+	if (display.prePushHook) summary.push("Pre-push hook will run (trusted code).");
+	if (display.ssh === "configured") summary.push("SSH: configured command.");
+	if (occupancy === "held") summary.push("Writer lease held by another local Pi session (advisory).");
+	if (occupancy === "unavailable") summary.push("Writer lease unknown (advisory).");
+	const details = [
+		`Worktree: ${safeDisplay(JSON.stringify(identity.root))}`,
+		`Branch: ${identity.branch} → ${identity.remote}/${identity.branch}`,
+		`Pre-push hook: ${display.prePushHook ? "present" : "none"} · SSH: ${display.ssh}`,
+		`Writer lease: ${occupancy} (advisory; publication does not take a source lease).`,
+		"Execution rechecks the candidate and refuses drift. defer, cancel and why? publish nothing.",
+		...(display.context !== undefined ? [`Caller context (unverified): ${display.context}`] : []),
 		`Commits beyond local tracking ref: ${display.commitCount}`,
 		...display.commits.map((entry) => `  ${entry.commit.slice(0, 12)} ${entry.subject}`),
 		...(display.commitCount > display.commits.length ? [`  … ${display.commitCount - display.commits.length} more`] : []),
-		`pre-push hook: ${display.prePushHook ? "present (trusted user code will run)" : "none"}`,
-		`SSH: ${display.ssh}`,
-		occupancy,
-		...(display.context !== undefined ? [`Caller context (unverified): ${display.context}`] : []),
-		"",
-		"push makes this exact commit visible remotely and may trigger CI or deployment: non-force, no tags, no retry; execution rechecks every value above and refuses on drift. defer, cancel and why? publish nothing.",
 	];
-	return lines.join("\n").slice(0, 10_000);
+	const body = { summary: summary.join("\n"), details: details.join("\n") };
+	if (fullText(body).length > 10_000) throw new Error("Publication confirmation is too large to display safely");
+	return body;
 }
 
 const PARALLEL_REASON = "publish_commit cannot run inside parallel tool wrappers; call it directly so each confirmation and push stays attended and serialized.";
@@ -467,11 +468,14 @@ export function registerCommitPublication(pi: ExtensionAPI, dependencies: Public
 				const occupancy = await observe(prepared.identity.root).catch(() => [] as WorktreeLeaseOccupancy[]);
 				combined.throwIfAborted();
 				// No timeout: an attended release waits for its answer; only cancellation closes the dialog, and that authorizes nothing.
+				const advisory = occupancy.length === 1 ? occupancy[0]!.kind : "unavailable";
+				const body = dialog(prepared, advisory);
 				ringTerminalBell(ctx);
-				const choice = await ctx.ui.select(dialog(prepared, occupancyLine(occupancy)), [...CHOICES], { signal: combined });
+				const choice = typeof ctx.ui.custom === "function"
+					? await selectApproval(ctx.ui, "Only push publishes.", body, [...CHOICES], { signal: combined })
+					: await ctx.ui.select(fullText(body), [...CHOICES], { signal: combined });
 				if (session !== active || combined.aborted) throw new Error("Publication session changed during confirmation; nothing was authorized");
 				const { trackingCommit: _tracking, ...identity } = prepared.identity;
-				const advisory = occupancy.length === 1 ? occupancy[0]!.kind : "unavailable";
 				const answer: PublicationAnswer = choice === "push" ? "confirmed" : ANSWERS.get(choice ?? "") ?? "dismissed";
 				if (answer !== "confirmed") return result({ status: answer, ...identity, occupancy: advisory });
 				const token = randomBytes(16).toString("hex");

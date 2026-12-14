@@ -22,7 +22,7 @@ The two capabilities treat repositories *inside* a folder differently. The scan 
 | Capability | Nested `.git` entries (directories, gitfiles, symlinks) | Scan bound |
 |---|---|---|
 | `/grant-folder` | Refused: native writes must never reach repository files. The refusal names the first nested root and points to `run_admin`. | 20,000 entries |
-| `run_admin` declared folders | Inventoried as data: each nested root is listed in the confirmation, and the run is refused if another live Pi session holds a worktree lease on any of them. No worktree lease is taken on them. | 200,000 entries |
+| `run_admin` declared folders | Inventoried as data: the confirmation counts all roots and lists the first 20 in details. The run is refused if another live Pi session holds a worktree lease on any of them. No worktree lease is taken on them. | 200,000 entries |
 
 Over the bound, both refuse as too large to verify; declare a narrower folder. At most 16 folders are granted or declared at once.
 
@@ -66,7 +66,11 @@ It is available in lazy, grant-only and implement sessions. It is refused in pla
 
 ### Dialog
 
-The native confirmation waits up to 10 minutes ([approval wait](guard.md#attended-approval-dialogs)) and puts the decision first: the purpose, the command (a script's first 12 lines, each marked with a `│` gutter, with a count of the rest; or the shell-quoted argv), flagged lines that delete, overwrite or recursively change permissions, the working directory, each declared folder (existing or missing) and the nested repositories found inside them (up to 20 listed with their marker kind, plus a count of the rest). One line states that the folders are leased for coordination and effects are not confined to them. A trailing details block holds, for argv commands, the resolved executable and exact arguments, then the repository binding (short HEAD), the nested-lease note and the deadline; a script longer than the preview follows in full. Scripts always run through the resolved `bash --noprofile --norc -c`; their SHA-256 is recorded in the receipt, not shown in the dialog. Approval authorizes exactly that command once; there is no session-wide allowance. Declining, letting the dialog expire or cancelling the turn runs nothing and takes no lease.
+The [native review](guard.md#attended-approval-dialogs) shows the purpose, shell-quoted argv or full Bash script, destructive-command flags, working directory and each declared folder (existing or missing). Nested repositories are counted as data, not leased. Folder leases coordinate access; effects are not confined to those folders.
+
+Short scripts appear immediately. Longer scripts follow the scope and warnings so they cannot bury them. Each line has a `│` gutter; there is no duplicate preview. Page through long decisions before choosing **Yes** or **No**.
+
+**Tab** shows the resolved executable and exact argument array or Bash invocation, repository binding (short HEAD), up to 20 nested roots with marker kinds and a remainder count, the occupancy caveat and execution deadline. The script SHA-256 stays in the receipt. The same 10-minute approval countdown continues during review. Approval authorizes exactly that command once. Declining, expiry or cancellation runs nothing and takes no lease.
 
 ### Launch and execution
 

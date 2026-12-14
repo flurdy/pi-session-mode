@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, lstat, realpath, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { fullText, type ApprovalBody } from "./approval-dialog.ts";
 import { MAX_FOLDER_GRANTS, resolveAdminFolders, type AdminFolder, type NestedRepository } from "./file-scope.ts";
 import { probeCanonicalWorktreeLeaseOccupancies, type WorktreeLeaseOccupancy } from "./lease-observer.ts";
 import { isWithin } from "./path.ts";
@@ -15,7 +16,6 @@ export const ADMIN_MAX_ARGS = 32;
 export const ADMIN_DEFAULT_TIMEOUT_SECONDS = 120;
 export const ADMIN_MAX_TIMEOUT_SECONDS = 900;
 const MAX_DIALOG_CHARS = 24_000;
-const SCRIPT_PREVIEW_LINES = 12;
 /** Marks every script line so script text cannot pose as a dialog field. */
 const SCRIPT_GUTTER = "│ ";
 const OUTPUT_LIMIT = 64 * 1024;
@@ -204,38 +204,42 @@ export async function prepareAdminRun(request: AdminRunRequest, dependencies: Ad
 	if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > ADMIN_MAX_TIMEOUT_SECONDS) refuse(`timeoutSeconds must be an integer from 1 to ${ADMIN_MAX_TIMEOUT_SECONDS}`);
 	const repository = await bindRepository(cwd, signal);
 	const prepared: PreparedAdminRun = { purpose, command, cwd, ...(repository ? { repository } : {}), writes, destructive: destructiveCommandLines(inspected), timeoutMs: timeoutSeconds * 1000 };
-	if (adminRunDialog(prepared).length > MAX_DIALOG_CHARS) refuse("The confirmation would be too large to review; shorten the script");
+	if (fullText(adminRunDialog(prepared)).length > MAX_DIALOG_CHARS) refuse("The confirmation would be too large to review; shorten the script");
 	return prepared;
 }
 
-/** Decision facts first (purpose, command, destructive lines, where it runs); binding details last. */
-export function adminRunDialog(prepared: PreparedAdminRun): string {
+/** The complete command belongs in the decision, not the optional binding details. */
+export function adminRunDialog(prepared: PreparedAdminRun): ApprovalBody {
 	const show = (value: string) => safeDisplay(JSON.stringify(value));
 	const { command } = prepared;
-	const lines = [`Purpose: ${safeDisplay(prepared.purpose)}`];
-	const scriptLines = command.kind === "script" ? displayLines(command.script.replace(/\n+$/, "")).split("\n") : [];
-	const truncated = scriptLines.length > SCRIPT_PREVIEW_LINES;
-	if (command.kind === "script") {
-		lines.push(`Script (${scriptLines.length} line${scriptLines.length === 1 ? "" : "s"}):`, ...scriptLines.slice(0, SCRIPT_PREVIEW_LINES).map((line) => `${SCRIPT_GUTTER}${line}`));
-		if (truncated) lines.push(`${SCRIPT_GUTTER}… ${scriptLines.length - SCRIPT_PREVIEW_LINES} more lines; full script at the end`);
-	} else lines.push(`Command: ${safeDisplay(command.argv.map(shellQuote).join(" "))}`);
-	if (prepared.destructive.length) lines.push("Flagged destructive commands:", ...prepared.destructive.map((line) => `  ${safeDisplay(line)}`));
-	lines.push("", `Working directory: ${show(prepared.cwd)}`);
-	lines.push("Declared folders:", ...prepared.writes.map((write) => `  ${show(write.path)} (${write.exists ? "exists" : "missing"})`));
+	const summary = [`Purpose: ${safeDisplay(prepared.purpose)}`];
+	const details: string[] = [];
+	const script = command.kind === "script" ? displayLines(command.script).split("\n").map((line) => `${SCRIPT_GUTTER}${line}`) : [];
+	if (command.kind === "argv") {
+		summary.push(`Command: ${safeDisplay(command.argv.map(shellQuote).join(" "))}`);
+		details.push(`Executable: ${show(command.executable)}`, `Arguments: ${safeDisplay(JSON.stringify(command.argv))}`);
+	} else {
+		summary.push(`Bash script (${script.length} line${script.length === 1 ? "" : "s"}):`);
+		if (script.length <= 3) summary.push(...script);
+		details.push(`Shell: ${show(command.shell)} --noprofile --norc -c`);
+	}
+	if (prepared.destructive.length) summary.push("Flagged destructive commands:", ...prepared.destructive.map((line) => `  ${safeDisplay(line)}`));
+	summary.push(`Cwd: ${show(prepared.cwd)}`);
+	for (const write of prepared.writes) summary.push(`Write: ${show(write.path)} (${write.exists ? "exists" : "missing"})`);
 	const nested = nestedRepositories(prepared.writes);
 	if (nested.length) {
-		lines.push(`Nested Git repositories (${nested.length}; treated as data, not native-write grants):`, ...nested.slice(0, 20).map((repo) => `  ${show(repo.root)} (.git ${repo.marker})`));
-		if (nested.length > 20) lines.push(`  … ${nested.length - 20} more; all included in the pre-launch lease check.`);
+		summary.push(`Nested Git repositories (${nested.length}): data only, not leased. See details.`);
+		details.push(...nested.slice(0, 20).map((repo) => `  ${show(repo.root)} (.git ${repo.marker})`));
+		if (nested.length > 20) details.push(`  … ${nested.length - 20} more; all included in the pre-launch lease check.`);
+		details.push("Git mutations remain refused. Occupancy is observed, not reserved; another writer can start after the check.");
 	}
-	lines.push("", "Approving runs exactly this command once. The folders are leased for coordination; effects are not confined to them.", "", "Details:");
-	if (command.kind === "argv") lines.push(`  Executable: ${show(command.executable)}`, `  Arguments: ${safeDisplay(JSON.stringify(command.argv))}`);
-	lines.push(prepared.repository
-		? `  Repository: ${show(prepared.repository.root)} at ${prepared.repository.head.slice(0, 12)}, clean. Ignored files, PATH tools and user configuration remain trusted inputs.`
-		: "  Repository: none");
-	if (nested.length) lines.push("  No nested worktree leases are taken. Git mutations remain refused. Occupancy is observed, not reserved; another writer can start after the check.");
-	lines.push(`  Timeout: ${prepared.timeoutMs / 1000}s. Stdin is closed; nothing is retried.`);
-	if (truncated) lines.push("", "--- full script ---", ...scriptLines.map((line) => `${SCRIPT_GUTTER}${line}`));
-	return lines.join("\n");
+	summary.push("Leases coordinate access; effects are not confined to these folders.");
+	if (script.length > 3) summary.push(...script);
+	details.push(prepared.repository
+		? `Repository: ${show(prepared.repository.root)} at ${prepared.repository.head.slice(0, 12)}, clean. Ignored files, PATH tools and user configuration remain trusted inputs.`
+		: "Repository: none");
+	details.push(`Timeout: ${prepared.timeoutMs / 1000}s. Stdin is closed; nothing is retried.`);
+	return { summary: summary.join("\n"), details: details.join("\n") };
 }
 
 export function adminRunReceiptBase(prepared: PreparedAdminRun): Omit<AdminRunReceipt, "status"> {

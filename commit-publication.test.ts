@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
+import { reviewDialog } from "./fixtures/approval.ts";
 import {
 	executePublication,
 	parsePushPorcelain,
@@ -242,6 +243,42 @@ async function registered(options: { now?: () => number; occupancy?: string } = 
 	return { pi, tool: pi.tools.get("publish_commit")! };
 }
 
+test("publish_commit fits the decision on desktop and narrow screens; Tab reviews the same candidate without authorizing", () => fixture(async ({ work, commit }) => {
+	commit("older subject");
+	const tip = commit("newer subject");
+	git(work, "config", "remote.origin.pushurl", "https://user:private@example.org/team/app?private");
+	const { pi, tool } = await registered();
+	const ctx = uiContext(async () => assert.fail("expected a compact selector"));
+	Object.assign(ctx.ui, { custom: reviewDialog(({ screen, key, answered }) => {
+		for (const [width, height] of [[110, 32], [40, 24]]) {
+			const main = screen(width, height);
+			assert.match(main, /Push work/);
+			assert.ok(main.replace(/\s/g, "").includes(tip));
+			assert.match(main, /origin/);
+			assert.match(main, /refs\/heads\/main/);
+			assert.match(main, /example.org\/team\/app/);
+			assert.match(main, /2 ahead/);
+			assert.match(main, /CI or deploy/);
+			assert.match(main, /Tab.*details/);
+			assert.match(main, /→ defer[\s\S]*push[\s\S]*cancel[\s\S]*why\?/);
+			assert.doesNotMatch(main, /private|subject|SSH:|Writer lease|READY|Worktree:/);
+		}
+		key("\t");
+		const details = screen(110, 32);
+		for (const fact of [work, "SSH:", "Writer lease", "older subject", "newer subject", "unverified", "READY\\u0007"]) assert.ok(details.includes(fact), fact);
+		assert.doesNotMatch(details, /private|\u0007/);
+		key("\r");
+		assert.equal(answered(), false);
+		key("\t");
+		assert.match(screen(), /→ defer/);
+		key("\r");
+	}) });
+	await pi.emit("session_start", ctx);
+	const result = await tool.execute("confirm", { action: "confirm", root: work, commit: tip, context: "READY\u0007" }, undefined, undefined, ctx);
+	assert.equal(result.details.status, "deferred");
+	assert.equal(result.details.token, undefined);
+}));
+
 test("publish_commit asks one native push/defer/cancel question, returns a single-use token for push and executes once", () => fixture(async ({ work, remote, commit }) => {
 	const tip = commit("tool candidate");
 	let clock = 1_000;
@@ -257,7 +294,7 @@ test("publish_commit asks one native push/defer/cancel question, returns a singl
 	assert.deepEqual(dialog!.options, ["defer", "push", "cancel", "why?"], "defer leads so an accidental Enter publishes nothing");
 	assert.equal(dialog!.opts?.timeout, undefined, "the dialog waits for an answer instead of timing out");
 	assert.ok(dialog!.opts?.signal instanceof AbortSignal, "cancellation still closes the dialog");
-	assert.ok(dialog!.title.startsWith(`Publish ${basename(work)} main \u2192 origin?\n`), dialog!.title);
+	assert.ok(dialog!.title.startsWith(`Push ${basename(work)} → origin · 1 ahead\n`), dialog!.title);
 	for (const fragment of [tip, "refs/heads/main", remote, "Caller context (unverified)", "\\u0007", "held by another local Pi session", "does not take", "defer, cancel and why? publish nothing"]) {
 		assert.ok(dialog!.title.includes(fragment), `dialog lacks ${fragment}`);
 	}
@@ -266,6 +303,40 @@ test("publish_commit asks one native push/defer/cancel question, returns a singl
 	assert.equal(published.details.status, "ok");
 	assert.equal(git(remote, "rev-parse", "refs/heads/main"), tip);
 	await assert.rejects(tool.execute("e2", { action: "execute", token: confirmed.details.token }, undefined, undefined, ctx), /unknown, used or expired/);
+}));
+
+test("a hook and occupied lease stay in view; browsing a capped log cannot mint a token", () => fixture(async ({ work, commit }) => {
+	const hook = join(work, ".git", "hooks", "pre-push");
+	await mkdir(join(work, ".git", "hooks"), { recursive: true });
+	await writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	git(work, "config", "core.sshCommand", "ssh -o BatchMode=yes");
+	for (let i = 1; i <= 20; i++) commit(`change ${i}`);
+	const tip = commit("latest");
+	const { pi, tool } = await registered({ occupancy: "held" });
+	const ctx = uiContext(async () => assert.fail());
+	Object.assign(ctx.ui, { custom: reviewDialog(({ screen, key, answered }) => {
+		const main = screen(100, 28);
+		assert.match(main, /21 ahead/);
+		assert.match(main, /Pre-push hook will run/);
+		assert.match(main, /SSH: configured/);
+		assert.match(main, /held by another/);
+		assert.doesNotMatch(main, /change 20|latest/);
+		key("\x1b[B");
+		assert.match(screen(), /→ push/);
+		key("\t");
+		assert.match(screen(), /latest/);
+		key("\x1b[C");
+		assert.match(screen(), /… 1 more/);
+		key("\r");
+		assert.equal(answered(), false);
+		key("\t");
+		assert.match(screen(), /→ push/);
+		key("\r");
+	}) });
+	await pi.emit("session_start", ctx);
+	const result = await tool.execute("confirm", { action: "confirm", root: work, commit: tip }, undefined, undefined, ctx);
+	assert.equal(result.details.status, "confirmed");
+	assert.match(result.details.token, /^[0-9a-f]{32}$/);
 }));
 
 test("publish_commit authorizes nothing for defer, cancel, why? or Esc, denies headless use and invalidates tokens on expiry or session change", () => fixture(async ({ work, remote, commit }) => {

@@ -138,6 +138,14 @@ sandbox. Writer subagents remain outside it.
 
 ## Attended approval dialogs
 
+[`publish_commit`](publication.md) and [`run_admin`](admin-runs.md#dialog) keep Pi's native selector
+below a compact review. **Tab** toggles details in that same dialog, without changing global tool
+expansion, answering or restarting the wait. Use **← / →** or the configured selection page keys
+for overflow. Answers are enabled only on the final review page, not in details. Resizing or
+returning from details starts at page one. If there is no room to review, enlarge the terminal
+or press Esc to dismiss. A TUI without custom components gets the complete text in the standard
+selector instead.
+
 Approval dialogs for `/grant-file`, `/grant-folder`, `run_admin`, `apply_plan`, `activate_pi_package`,
 handoff overwrite, [raw pushes while a lease is held](#attended-publication) and
 [workspace Beads sync](#workspace-beads-synchronization) share one bounded wait of **10 minutes**, shown as a countdown. This is the time

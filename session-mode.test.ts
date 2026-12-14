@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { acquireFolderLease, acquireWorktreeLease, type FileLeaseResult, type FolderLeaseResult, type HeldWorktreeLease, type WorktreeLeaseResult } from "./lease.ts";
 import { plannedApplyFixture } from "./fixtures/planned-apply.ts";
+import { reviewDialog } from "./fixtures/approval.ts";
 import type { PackageActivationEvidence, PackageActivationRequest, PreparedPackageActivation } from "./package-activation.ts";
 import { registerSessionMode, type SessionModeDependencies } from "./session-mode.ts";
 import type { DirtySnapshotResult } from "./dirty-snapshot.ts";
@@ -1543,6 +1544,44 @@ function folderLeases(log: string[], outcome?: (dir: string) => FolderLeaseResul
 }
 const adminTool = (pi: FakePi, ctx: ReturnType<typeof context>, params: Record<string, unknown>) =>
 	pi.tools.get("run_admin")!.execute("call", params, undefined, undefined, ctx);
+
+test("run_admin keeps command and scope visible, details local and cancellation effective during review", async () => {
+	const { base, target, cleanup } = await adminFixture();
+	try {
+		const log: string[] = [];
+		let bells = 0;
+		const { pi } = harness([], { acquireFolder: folderLeases(log), attention: () => { bells++; } });
+		const ctx = realContext([]);
+		await pi.emit("session_start", ctx);
+		const turn = new AbortController();
+		Object.assign(ctx.ui, { custom: reviewDialog(({ screen, key, answered }) => {
+			for (const [width, height] of [[110, 32], [40, 24]]) {
+				const main = screen(width, height);
+				assert.match(main, /Check version/);
+				assert.match(main, /git --version/);
+				assert.ok(main.replace(/\s/g, "").includes(target));
+				assert.match(main, /not confined/);
+				assert.match(main, /600s/);
+				assert.match(main, /Yes[\s\S]*No/);
+				assert.doesNotMatch(main, /Executable|Arguments|Timeout|Repository/);
+			}
+			key("\t");
+			const details = screen(110, 32);
+			assert.match(details, /Executable: .*git/);
+			assert.match(details, /Arguments: \["git","--version"\]/);
+			assert.match(details, /Timeout: 120s/);
+			key("\r");
+			assert.equal(answered(), false);
+			turn.abort();
+		}) });
+		const request = { purpose: "Check version", cwd: base, writes: [target], argv: ["git", "--version"] };
+		const result = await pi.tools.get("run_admin")!.execute("call", request, turn.signal, undefined, ctx);
+		assert.equal(result.details.status, "declined", result.details.reason);
+		assert.match(result.details.reason, /cancel/i);
+		assert.equal(bells, 1);
+		assert.deepEqual(log, []);
+	} finally { await cleanup(); }
+});
 
 test("run_admin runs one confirmed command in lazy mode without taking worktree leases", async () => {
 	const { base, target, cleanup } = await adminFixture();
