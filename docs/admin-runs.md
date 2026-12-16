@@ -5,7 +5,7 @@ Two separate capabilities let a running session do approved work outside Git wor
 - `/grant-folder` lets the native `edit`/`write` tools create and change files beneath confirmed non-Git folders.
 - `run_admin` runs one exact bash script or argv command after a fresh native confirmation.
 
-A third, [`apply_plan`](#apply_plan), applies one plan-capable installer whose destinations may lie inside other Git worktrees.
+A third, [`apply_plan`](#apply_plan), supports a plan-capable installer or workspace whose destinations may lie inside other Git worktrees.
 
 Neither changes the bounded Bash policy, and neither is a sandbox. `run_admin` is trusted execution of an approved command: its effects are not confined to the folders it declares.
 
@@ -143,6 +143,30 @@ and nothing is retried.
 Leases coordinate cooperating Pi sessions; they do not confine the installer, which runs with
 the user's full permissions. Binding the run to the plan is the installer's job through
 `EXPECT_PLAN_SHA256`; an installer that ignores it is not covered.
+
+### Workspace refresh
+
+In a writable interactive session, `apply_plan` with `workspacePlan: "preview"` reads
+`make --no-print-directory -s apply-all-plan` at the clean workspace root. This invokes only
+reviewed plan recipes. It returns status `preview`, a complete `review` and a `workspacePlan`
+fingerprint without confirmation, leases or writes. Check membership, exclusions, recipes and
+destinations before network approval and repeat with the post-sync tree. Sync approvals are separate.
+
+The aggregate is an `apply-plan/v1` with installer `workspace`, workspace root and HEAD,
+ordered `members` (name, root, head, sha256 of child plan bytes, count of consecutive operations)
+and `excluded` (name and reason). The trusted workspace recipe checks source identities, merges
+shared destinations once, rejects conflicts and binds every child. The guard additionally refuses
+any planned path with pending Git changes, even a tracked deletion. Unrelated edits are allowed.
+Every change must fit the review dialog; no truncated operation lists in workspace mode.
+
+Use the same purpose, cwd and timeout with the fresh post-sync fingerprint, **not** the
+plan SHA. This requests one native confirmation of `make apply-all EXPECT_PLAN_SHA256=<digest>`.
+The guard rechecks the combined plan and ownership under the full set of destination leases.
+There is no lease on a source checkout merely for planning. The workspace recomputes the
+digest before any write and runs members with their respective digests in order. It stops at
+the first failure without rollback. Report the receipt output (applied, failed and not-run),
+`settled` and `gitChanges`; missing or interrupted evidence is unknown. Never retry or
+substitute a shell command. As with single installs, the recipes are trusted, not sandboxed.
 
 ## Leases and coordination
 

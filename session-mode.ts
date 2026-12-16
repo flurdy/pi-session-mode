@@ -917,17 +917,19 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 	pi.registerTool({
 		name: "apply_plan",
 		label: "Apply Plan",
-		description: "Apply one plan-capable installer from its clean Git checkout, including when its destination folders lie inside other Git worktrees that run_admin refuses. Runs the checkout's read-only `make -s apply-plan`, shows the resulting apply-plan/v1 changes in a fresh native TUI confirmation, then takes every destination worktree and folder lease or none, rechecks the plan and runs `make apply EXPECT_PLAN_SHA256=<digest>` once. Nothing is staged, committed, synced or reloaded; leases coordinate Pi sessions and do not confine the process. Returns a planned-apply/v1 receipt: ok, failed, declined, refused, stale, interrupted or uptodate.",
+		description: "Preview or apply a complete workspace plan with workspacePlan, or apply one plan-capable installer from its clean Git checkout, including when its destination folders lie inside other Git worktrees that run_admin refuses. Runs read-only make apply-plan (workspace: apply-all-plan). Execution shows a fresh native TUI confirmation, takes every destination worktree and folder lease or none, rechecks and runs make apply (workspace: apply-all) with EXPECT_PLAN_SHA256 once. Nothing is staged, committed, synced or reloaded; leases coordinate Pi sessions and do not confine the process. Returns a planned-apply/v1 receipt: preview, ok, failed, declined, refused, stale, interrupted or uptodate.",
 		promptSnippet: "Apply one confirmed installer plan whose destinations may lie inside other Git worktrees",
 		promptGuidelines: [
-			"Use apply_plan only for an installer checkout that provides `make apply-plan` (apply-plan/v1) and `make apply EXPECT_PLAN_SHA256=`, when a destination lies inside a Git worktree that run_admin refuses. Pass its clean checkout as cwd; the tool derives the destinations and leases itself.",
+			"For attended workspace refresh use apply_plan with the clean workspace root and workspacePlan: 'preview' before network approval and again after sync. Only the fresh post-sync workspacePlan fingerprint may request native confirmation. No run_admin or Bash fallback.",
+			"For single installers use apply_plan only for an installer checkout that provides `make apply-plan` (apply-plan/v1) and `make apply EXPECT_PLAN_SHA256=`, when a destination lies inside a Git worktree that run_admin refuses. Pass its clean checkout as cwd; the tool derives the destinations and leases itself.",
 			"The native dialog is the user's approval of exactly that plan once. Never retry a refused, stale, failed or interrupted apply automatically, and never take an /implement lease or fall back to run_admin or Bash to get the same effect; report the receipt.",
 			"apply_plan never stages or commits the destination worktree's changes and never reloads anything; report its gitChanges and leave them to the user.",
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
 			purpose: Type.String({ minLength: 1, maxLength: 300, description: "One-line reason shown in the confirmation" }),
-			cwd: Type.String({ maxLength: 4096, description: "Absolute path of the installer's clean Git checkout, containing its Makefile" }),
+			cwd: Type.String({ maxLength: 4096, description: "Absolute path of the clean installer or workspace checkout containing its Makefile" }),
+			workspacePlan: Type.Optional(Type.String({ pattern: "^(preview|[0-9a-f]{64})$", description: "Workspace only: preview (read-only, no leases), or the returned post-sync fingerprint for attended execution" })),
 			timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 900, description: "Deadline for the apply; default 120" })),
 		}, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -957,6 +959,8 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 				try { prepared = await preparePlannedApply(params, {}, combined); }
 				catch (error) { return refused(error instanceof Error ? error.message : String(error)); }
 				const base = plannedApplyReceiptBase(prepared);
+				if (params.workspacePlan === "preview") return result({ ...base, status: "preview", review: plannedApplyDialog(prepared) });
+				if (params.workspacePlan !== base.workspacePlan) return result({ ...base, status: "stale", reason: "Workspace preview changed; nothing ran." });
 				if (!prepared.operations.length) return result({ ...base, status: "uptodate", reason: `Nothing to apply: all ${prepared.unchanged} managed links already match the plan. Nothing ran.` });
 				const grants = [...leases.files, ...leases.folders];
 				for (const scope of [...prepared.worktrees, ...prepared.folders.map((folder) => folder.path)]) {
@@ -964,7 +968,7 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 					if (inside) return refused(`Destination scope ${JSON.stringify(scope)} contains the held grant ${JSON.stringify(inside)}; revoke it first. Nothing ran.`, prepared);
 				}
 				if (!eligible()) return result({ ...base, status: "stale", reason: "The session changed before confirmation; nothing ran." });
-				const outcome = await approve(ctx, "Apply this installer plan once?", plannedApplyDialog(prepared), combined);
+				const outcome = await approve(ctx, prepared.workspace ? "Apply this workspace plan once?" : "Apply this installer plan once?", plannedApplyDialog(prepared), combined);
 				if (outcome !== "approved") {
 					const reason = { expired: `Approval wait of ${approvalWait} expired; nothing ran.`, cancelled: "Cancelled before approval; nothing ran.", declined: "Declined; nothing ran." }[outcome];
 					return result({ ...base, status: "declined", reason });

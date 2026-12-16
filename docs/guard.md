@@ -17,7 +17,7 @@ The current contract uses explicit, incrementally growing sets of canonical Git-
 | `/grant-folder path-a` | Resolve non-Git folders, require interactive confirmation, then let native writes create and change files beneath them. See [folder grants](admin-runs.md). |
 | `/revoke-grants [paths...]` | Release the named (or all) exact-file and folder grants; keep worktrees. A grant-only session returns to plan. |
 | `run_admin` agent tool | Run one exact script or argv command after a fresh native confirmation, in lazy, grant-only or implement sessions. Effects are not confined. See [admin runs](admin-runs.md). |
-| `apply_plan` agent tool | Apply one plan-capable installer after a fresh native confirmation of its plan, taking transient leases on destination worktrees and folders. Same sessions as `run_admin`. See [apply_plan](admin-runs.md#apply_plan). |
+| `apply_plan` agent tool | Preview a workspace plan or apply a plan-capable installer or workspace after fresh native confirmation, taking transient leases on destination worktrees and folders. Same sessions as `run_admin`. See [apply_plan](admin-runs.md#apply_plan). |
 | `/plan` | Guard writes, cancel/drain acquisition, release every worktree, file and folder lease, clear selection. |
 | `/leases [paths...]` | Read-only worktree diagnostics, or explicit occupancy inspection. |
 | `/lease-holders` | Read-only inventory of every lease held by live local Pi sessions, grouped by session. |

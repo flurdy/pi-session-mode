@@ -32,12 +32,14 @@ async function pathExists(path: string): Promise<boolean> {
 	}
 }
 
+export class GitOwnershipError extends Error {}
+
 async function assertOutsideGitAdministration(start: string, signal?: AbortSignal): Promise<void> {
 	let directory = start;
 	while (true) {
 		signal?.throwIfAborted();
 		if (basename(directory) === ".git" || await pathExists(join(directory, ".git"))) {
-			throw new Error("File is owned by or ambiguously overlaps a Git repository");
+			throw new GitOwnershipError("File is owned by or ambiguously overlaps a Git repository");
 		}
 		for (const marker of ["HEAD", "objects", "refs"]) {
 			if (await pathExists(join(directory, marker))) throw new Error("File ambiguously overlaps Git administration");

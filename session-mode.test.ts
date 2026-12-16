@@ -7,7 +7,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { acquireFolderLease, acquireWorktreeLease, type FileLeaseResult, type FolderLeaseResult, type HeldWorktreeLease, type WorktreeLeaseResult } from "./lease.ts";
-import { plannedApplyFixture } from "./fixtures/planned-apply.ts";
+import { git as fixtureGit, plannedApplyFixture } from "./fixtures/planned-apply.ts";
 import { reviewDialog } from "./fixtures/approval.ts";
 import type { PackageActivationEvidence, PackageActivationRequest, PreparedPackageActivation } from "./package-activation.ts";
 import { registerSessionMode, type SessionModeDependencies } from "./session-mode.ts";
@@ -1794,6 +1794,60 @@ async function plannedApplySession(options: Partial<SessionModeDependencies> = {
 	};
 	return { ...fixture, ...session, ctx, log, runtimeDir, apply, cleanup };
 }
+
+test("workspace preview binds the mixed plan, rejects conflicts and leases everything after confirmation", async () => {
+	const session = await plannedApplySession();
+	try {
+		const { recipe, dotfiles, links, plainLinks, ctx, log, runtimeDir } = session;
+		const run = async (workspacePlan: string) => (await session.pi.tools.get("apply_plan")!.execute("call", { purpose: "Refresh", cwd: recipe, workspacePlan }, undefined, undefined, ctx)).details;
+		const plan = {
+			installer: "workspace", workspace: { root: recipe, head: fixtureGit(recipe, "rev-parse", "HEAD").toString().trim() },
+			members: ["first", "second"].map((name) => ({ name, root: join(session.base, name), head: "a".repeat(40), sha256: "b".repeat(64), count: 2 })),
+			excluded: [{ name: "other", reason: "no apply" }],
+			destinations: [{ path: links, exists: true }, { path: plainLinks, exists: false }],
+			operations: [
+				{ action: "replace", path: join(links, "old"), target: "../next", currentTarget: "../edited" },
+				{ action: "create", path: join(links, "new"), target: "../new" },
+				{ action: "mkdir", path: plainLinks },
+				{ action: "create", path: join(plainLinks, "new"), target: "../new" },
+			],
+		};
+		await session.writePlan(plan);
+		assert.match((await run("preview")).reason, /uncommitted/i);
+		await rm(join(links, "old"));
+		await session.writePlan({ ...plan, operations: [{ action: "create", path: join(links, "old"), target: "../next" }, ...plan.operations.slice(1)] });
+		assert.match((await run("preview")).reason, /uncommitted/i, "a local deletion is not a safe create");
+		await symlink("../committed", join(links, "old"));
+		plan.operations[0]!.currentTarget = "../committed";
+		await session.writePlan(plan);
+		const dialogs: string[] = [];
+		ctx.ui.confirm = async (_title: string, message: string) => { dialogs.push(message); return false; };
+		const preview = await run("preview");
+		assert.equal(preview.status, "preview", JSON.stringify(preview));
+		assert.match(preview.review, /first[\s\S]+second[\s\S]+other: no apply/);
+		assert.equal((await run("0".repeat(64))).status, "stale");
+		assert.equal(dialogs.length, 0);
+		assert.equal((await run(preview.workspacePlan)).status, "declined");
+		assert.equal(dialogs[0]!.trim(), preview.review);
+		assert.deepEqual(log, []);
+		ctx.ui.confirm = async () => true;
+		const held = await acquireFolderLease(plainLinks, { runtimeDir, sessionId: "other" });
+		assert.equal(held.kind, "held");
+		try { assert.equal((await run(preview.workspacePlan)).status, "refused"); }
+		finally { await held.release(); }
+		assert.equal(await readlink(join(links, "old")), "../committed");
+		ctx.ui.confirm = async () => { await session.writePlan({ ...plan, unchanged: 4 }); return true; };
+		assert.equal((await run(preview.workspacePlan)).status, "stale");
+		assert.equal(await readlink(join(links, "old")), "../committed");
+		await session.writePlan(plan);
+		ctx.ui.confirm = async () => true;
+		const receipt = await run(preview.workspacePlan);
+		assert.equal(receipt.status, "ok", JSON.stringify(receipt));
+		assert.equal(receipt.argv[1], "apply-all");
+		assert.deepEqual(receipt.gitChanges, [{ root: dotfiles, uncommittedBefore: 0, uncommittedAfter: 2 }]);
+		assert.deepEqual(log.slice(-2), [`worktree ${dotfiles}`, `folder ${plainLinks}`]);
+	} finally { await session.cleanup(); }
+});
 
 test("apply_plan leases the destination worktree and folder, applies the confirmed plan and returns to lazy", async () => {
 	const session = await plannedApplySession();

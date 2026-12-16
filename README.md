@@ -19,6 +19,10 @@ Pin a reviewed immutable Git ref:
 pi install git:github.com/flurdy/pi-session-mode@<commit-or-tag>
 ```
 
+For attended bulk installs, the workspace supplies its reviewed Python link planner via
+`WORKSPACE_LINK_PLANNER`. Only that mode uses `make apply-plan` and
+`make apply EXPECT_PLAN_SHA256=<digest>`; it refuses collisions and leaves matching links intact.
+
 Or, from a reviewed mutable checkout, run `make apply` to manage `~/.pi/agent/extensions/flurdy-session-mode`. **Do not enable both sources.** Restart Pi after first installation; use `/reload` for later edits. Reload releases old leases before reacquiring the saved selection.
 
 ## Everyday use
@@ -100,7 +104,7 @@ These are agent tools or installed helpers, not slash commands. Each keeps its o
 | Operation | Tool or helper | Boundary and details |
 |---|---|---|
 | Administrative script or installer | `run_admin` | Fresh confirmation of one exact command, cwd and declared non-Git folders; effects are not confined. Repositories nested inside declared folders (backups, copies) are disclosed, not vetoed. Git mutations, publication and remote sync are refused. [Contract](docs/admin-runs.md#run_admin). |
-| Installer with destinations inside Git worktrees | `apply_plan` | The installer's own `apply-plan/v1` plan is shown in one fresh confirmation; every destination worktree and folder lease is taken or none; the run is bound to that plan's digest. Nothing is staged, committed or reloaded, and effects are not confined. [Contract](docs/admin-runs.md#apply_plan). |
+| Single installer or attended workspace refresh | `apply_plan` | For bulk refresh use the [workspace preview and fingerprint](docs/admin-runs.md#workspace-refresh). The installer's own `apply-plan/v1` plan is shown in one fresh confirmation; every destination worktree and folder lease is taken or none; the run is bound to that plan's digest. Nothing is staged, committed or reloaded, and effects are not confined. [Contract](docs/admin-runs.md#apply_plan). |
 | Resume handoff | `save_handoff` | Fixed `~/.agents/handoffs` destination in every guard state; new files auto-save, replacement needs fresh TUI confirmation. Requires the reviewed installed helper and Python 3.10+. [Contract](docs/handoff-save.md). |
 | Exact-commit push | `publish_commit` | Every guard state, no source lease; each push needs its own native `defer` / `push` / `cancel` / `why?` dialog and single-use token. No force, tags or retry. [Contract](docs/publication.md). |
 | Workspace Beads sync | Exact `make beads-sync` Bash call | Every guard state, no lease; one native confirmation per call, other forms blocked. Recipe and store review stay with the calling workflow. [Contract](docs/guard.md#workspace-beads-synchronization). |

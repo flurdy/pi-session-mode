@@ -13,6 +13,7 @@ export async function plannedApplyFixture() {
 	const planFile = join(base, "plan.json"), script = join(base, "apply.sh");
 	for (const repo of [recipe, dotfiles]) { await mkdir(repo); git(repo, "init", "-q", "-b", "main"); }
 	await writeFile(join(recipe, "Makefile"), [
+		"apply-all-plan: apply-plan", "apply-all: apply",
 		"apply-plan:", "\t@cat \"$$APPLY_PLAN_FILE\"",
 		"apply:", "\t@test \"$$(sha256sum < \"$$APPLY_PLAN_FILE\" | cut -d' ' -f1)\" = \"$(EXPECT_PLAN_SHA256)\"", "\t@sh \"$$APPLY_SCRIPT\"", "",
 	].join("\n"));

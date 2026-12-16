@@ -7,7 +7,7 @@ import {
 	ADMIN_DEFAULT_TIMEOUT_SECONDS, ADMIN_MAX_TIMEOUT_SECONDS, bindRepository, checkNestedOccupancy, executeAdminRun, nestedRepositories,
 	resolveExecutable, runGit, type AdminRunDependencies, type AdminRunReceipt, type AdminRunStatus, type RepositoryBinding,
 } from "./admin-run.ts";
-import { MAX_FOLDER_GRANTS, resolveAdminFolder, type AdminFolder } from "./file-scope.ts";
+import { GitOwnershipError, MAX_FOLDER_GRANTS, resolveAdminFolder, type AdminFolder } from "./file-scope.ts";
 import { canonicalPossiblyMissing, isWithin } from "./path.ts";
 import { resolveWriteRoot, safeDisplay } from "./scope.ts";
 
@@ -22,12 +22,17 @@ const MAX_DIALOG_CHARS = 24_000;
 const ACTIONS = ["create", "mkdir", "remove", "replace"] as const;
 const GIT_ADMIN_NAMES = [".git", "HEAD", "objects", "refs"];
 
-export interface PlannedApplyRequest { purpose: string; cwd: string; timeoutSeconds?: number }
+export interface PlannedApplyRequest { purpose: string; cwd: string; timeoutSeconds?: number; workspacePlan?: string }
+interface WorkspacePlan {
+	members: Array<{ name: string; root: string; head: string; sha256: string; count: number }>;
+	excluded: Array<{ name: string; reason: string }>;
+}
 export interface ApplyPlanOperation { action: typeof ACTIONS[number]; path: string; target?: string; currentTarget?: string }
 /** `worktree` is the canonical Git worktree owning the folder; absent for a non-Git folder. */
 export interface PlannedDestination { path: string; exists: boolean; worktree?: string }
 
 interface InspectedPlan {
+	workspace?: WorkspacePlan;
 	installer: string;
 	sha256: string;
 	operations: ApplyPlanOperation[];
@@ -51,7 +56,10 @@ export interface PreparedPlannedApply extends InspectedPlan {
 
 export interface PlannedApplyReceipt extends Omit<AdminRunReceipt, "schemaVersion" | "status" | "writes" | "sha256"> {
 	schemaVersion: "planned-apply/v1";
-	status: AdminRunStatus | "uptodate";
+	status: AdminRunStatus | "uptodate" | "preview";
+	workspacePlan?: string;
+	review?: string;
+	workspace?: WorkspacePlan;
 	installer?: string;
 	/** SHA-256 of the confirmed plan document. */
 	sha256?: string;
@@ -68,12 +76,22 @@ export type PlannedApplyDependencies = Pick<AdminRunDependencies, "env" | "probe
 function refuse(message: string): never { throw new Error(message); }
 const show = (value: string) => safeDisplay(JSON.stringify(value));
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const applyArgv = (sha256: string) => ["make", "apply", `EXPECT_PLAN_SHA256=${sha256}`];
+const applyArgv = ({ sha256, workspace }: InspectedPlan) => ["make", workspace ? "apply-all" : "apply", `EXPECT_PLAN_SHA256=${sha256}`];
+
+/** Bind the preview to the sources, executable and resolved ownership, not just the raw plan. */
+export function workspaceFingerprint(plan: PreparedPlannedApply): string {
+	return createHash("sha256").update(JSON.stringify([plan.purpose, plan.timeoutMs, plan.repository, plan.executable, plan.sha256, plan.destinations, plan.folders])).digest("hex");
+}
 
 /** Runs the installer's plan command; read-only by its contract, which this cannot verify. */
-function runPlan(executable: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Buffer> {
+function runPlan(executable: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal, workspace = false): Promise<Buffer> {
 	return new Promise((resolve, reject) => {
-		const child = spawn(executable, PLAN_ARGV.slice(1), { cwd, argv0: PLAN_ARGV[0]!, stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
+		const args = PLAN_ARGV.slice(1);
+		if (workspace) {
+			if (["MAKEFLAGS", "MAKEFILES", "MFLAGS", "GNUMAKEFLAGS", "REPO", "EXPECT_PLAN_SHA256"].some((key) => env[key])) refuse("Workspace plans do not accept Make overrides");
+			args[args.length - 1] = "apply-all-plan";
+		}
+		const child = spawn(executable, args, { cwd, argv0: PLAN_ARGV[0]!, stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...env, GIT_TERMINAL_PROMPT: "0" } });
 		const chunks: Buffer[] = [];
 		let size = 0, stderr = "", failure: string | undefined, settled = false;
 		const kill = (reason: string) => {
@@ -117,7 +135,30 @@ function linkTarget(value: unknown, label: string): string {
 	return value;
 }
 
-function parsePlan(bytes: Buffer): Pick<InspectedPlan, "installer" | "operations" | "unchanged"> & { destinations: PlannedDestination[] } {
+function parseWorkspace(plan: Record<string, unknown>, repository: RepositoryBinding, total: number): WorkspacePlan {
+	if (plan.installer !== "workspace" || !isRecord(plan.workspace) || plan.workspace.root !== repository.root || plan.workspace.head !== repository.head
+		|| !Array.isArray(plan.members) || !plan.members.length || !Array.isArray(plan.excluded)) refuse("Invalid workspace plan or source identity");
+	const names = new Set<string>();
+	function unique(value: unknown): string {
+		if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) || names.has(value)) refuse("Invalid or duplicate workspace member");
+		names.add(value);
+		return value;
+	}
+	const members = plan.members.map((item: unknown) => {
+		if (!isRecord(item) || typeof item.head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(item.head)
+			|| typeof item.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(item.sha256)
+			|| typeof item.count !== "number" || !Number.isSafeInteger(item.count) || item.count < 0) refuse("Invalid workspace member binding");
+		return { name: unique(item.name), root: planPath(item.root, "Member root"), head: item.head, sha256: item.sha256, count: item.count };
+	});
+	if (members.reduce((sum, item) => sum + item.count, 0) !== total) refuse("Workspace operation counts do not match");
+	const excluded = plan.excluded.map((item: unknown) => {
+		if (!isRecord(item) || typeof item.reason !== "string" || !item.reason || /[\x00-\x1f]/.test(item.reason)) refuse("Invalid workspace exclusion");
+		return { name: unique(item.name), reason: item.reason };
+	});
+	return { members, excluded };
+}
+
+function parsePlan(bytes: Buffer, workspace?: RepositoryBinding): Pick<InspectedPlan, "installer" | "operations" | "unchanged" | "workspace" | "destinations"> {
 	let plan: unknown;
 	try { plan = JSON.parse(bytes.toString("utf8")); } catch { refuse("The plan command did not print one JSON document"); }
 	if (!isRecord(plan) || plan.schemaVersion !== APPLY_PLAN_SCHEMA) refuse(`Expected an ${APPLY_PLAN_SCHEMA} document from make apply-plan`);
@@ -147,13 +188,17 @@ function parsePlan(bytes: Buffer): Pick<InspectedPlan, "installer" | "operations
 		};
 	});
 	const unchanged = Number.isInteger(plan.unchanged) && (plan.unchanged as number) >= 0 ? plan.unchanged as number : refuse("The plan needs a non-negative unchanged count");
-	return { installer, destinations, operations, unchanged };
+	if (!workspace && plan.members !== undefined) refuse("Workspace plans need an explicit workspace preview");
+	return { installer, destinations, operations, unchanged, ...(workspace ? { workspace: parseWorkspace(plan, workspace, operations.length) } : {}) };
 }
 
 /** A planned link change must start from what the plan says is there now. */
 async function assertCurrent(operation: ApplyPlanOperation): Promise<void> {
 	if (operation.action === "mkdir") return;
-	const info = await lstat(operation.path).catch(() => undefined);
+	const info = await lstat(operation.path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "ENOENT") throw error;
+		return undefined;
+	});
 	const matches = operation.action === "create"
 		? info === undefined
 		: info?.isSymbolicLink() === true && await readlink(operation.path) === operation.currentTarget;
@@ -169,36 +214,44 @@ async function uncommittedBeneath(root: string, folders: readonly string[], sign
 		const entry = entries[index]!;
 		if (entry.length < 4) continue;
 		paths.add(join(root, entry.slice(3)));
-		if (/[RC]/.test(entry.slice(0, 2))) index++;
+		if (/[RC]/.test(entry.slice(0, 2))) paths.add(join(root, entries[++index]!));
 	}
 	return paths;
 }
 
-async function inspectPlan(cwd: string, repository: RepositoryBinding, executable: string, dependencies: PlannedApplyDependencies, signal?: AbortSignal): Promise<InspectedPlan> {
-	const bytes = await runPlan(executable, cwd, dependencies.env ?? process.env, signal);
-	const plan = parsePlan(bytes);
+async function inspectPlan(cwd: string, repository: RepositoryBinding, executable: string, dependencies: PlannedApplyDependencies, signal?: AbortSignal, workspace = false): Promise<InspectedPlan> {
+	const bytes = await runPlan(executable, cwd, dependencies.env ?? process.env, signal, workspace);
+	const plan = parsePlan(bytes, workspace ? repository : undefined);
 	const destinations: PlannedDestination[] = [], folders: AdminFolder[] = [];
 	for (const destination of plan.destinations) {
+		if (workspace && destination.path.split("/").some((part) => GIT_ADMIN_NAMES.includes(part))) refuse(`Destination ${show(destination.path)} overlaps Git administration`);
 		if (await canonicalPossiblyMissing(destination.path) !== destination.path) refuse(`Destination ${show(destination.path)} is not a canonical path`);
 		if (await stat(destination.path).then((info) => info.isDirectory(), () => false) !== destination.exists) refuse(`Destination ${show(destination.path)} no longer matches the filesystem; take a new plan`);
 		const url = pathToFileURL(destination.path).href;
 		let folderError = "";
-		const folder = await resolveAdminFolder(url, "/", signal ? { signal } : {}).catch((error) => { folderError = error instanceof Error ? error.message : String(error); return undefined; });
+		const folder = await resolveAdminFolder(url, "/", signal ? { signal } : {}).catch((error) => {
+			if (workspace && !(error instanceof GitOwnershipError)) throw error;
+			folderError = error instanceof Error ? error.message : String(error);
+			return undefined;
+		});
 		if (folder) { folders.push(folder); destinations.push(destination); continue; }
 		const worktree = await resolveWriteRoot(url, "/", signal).catch(() => refuse(`Destination ${show(destination.path)} is neither a leasable non-Git folder nor inside a Git worktree: ${folderError}`));
+		if (workspace && !isWithin(destination.path, worktree)) refuse("Git ownership does not cover the destination");
+		if (plan.workspace?.members.some((member) => member.root === worktree)) refuse(`Destination ${show(destination.path)} belongs to a member checkout`);
 		if (worktree === repository.root) refuse(`Destination ${show(destination.path)} is inside the installer's own repository`);
 		destinations.push({ ...destination, worktree });
 	}
 	await checkNestedOccupancy(folders, dependencies, signal);
 	for (const operation of plan.operations) await assertCurrent(operation);
 	const worktrees = [...new Set(destinations.flatMap((destination) => destination.worktree ?? []))].sort();
-	const rewritten = new Set(plan.operations.filter((operation) => operation.action === "replace" || operation.action === "remove").map((operation) => operation.path));
+	const rewritten = new Set(plan.operations.filter((operation) => workspace || operation.action === "replace" || operation.action === "remove").map((operation) => operation.path));
 	const uncommitted: string[] = [], gitStatus: Record<string, number> = {};
 	for (const root of worktrees) {
 		const dirty = await uncommittedBeneath(root, destinations.filter((destination) => destination.worktree === root).map((destination) => destination.path), signal);
 		gitStatus[root] = dirty.size;
 		uncommitted.push(...[...dirty].filter((path) => rewritten.has(path)));
 	}
+	if (workspace && uncommitted.length) refuse(`Uncommitted changes at planned workspace paths: ${uncommitted.map(show).join(", ")}; nothing applied`);
 	return { ...plan, sha256: createHash("sha256").update(bytes).digest("hex"), destinations, worktrees, folders, uncommitted: uncommitted.sort(), gitStatus };
 }
 
@@ -213,7 +266,9 @@ export async function preparePlannedApply(request: PlannedApplyRequest, dependen
 	if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > ADMIN_MAX_TIMEOUT_SECONDS) refuse(`timeoutSeconds must be an integer from 1 to ${ADMIN_MAX_TIMEOUT_SECONDS}`);
 	const repository = await bindRepository(cwd, signal) ?? refuse("apply_plan needs cwd to be the installer's clean Git checkout, so the reviewed recipe is the one that runs");
 	const executable = await resolveExecutable("make", dependencies.env ?? process.env);
-	const prepared: PreparedPlannedApply = { purpose, cwd, repository, executable, timeoutMs: timeoutSeconds * 1000, ...await inspectPlan(cwd, repository, executable, dependencies, signal) };
+	const workspace = request.workspacePlan !== undefined;
+	if (workspace && (cwd !== repository.root || !/^(preview|[0-9a-f]{64})$/.test(request.workspacePlan!))) refuse("Expected a workspace root and preview or its fingerprint");
+	const prepared: PreparedPlannedApply = { purpose, cwd, repository, executable, timeoutMs: timeoutSeconds * 1000, ...await inspectPlan(cwd, repository, executable, dependencies, signal, workspace) };
 	if (plannedApplyDialog(prepared).length > MAX_DIALOG_CHARS) refuse("The confirmation would be too large to review");
 	return prepared;
 }
@@ -243,12 +298,21 @@ export function plannedApplyDialog(prepared: PreparedPlannedApply): string {
 	const nested = nestedRepositories(prepared.folders);
 	const lines = [
 		`Purpose: ${safeDisplay(prepared.purpose)}`,
-		`Command: ${applyArgv(prepared.sha256).join(" ")}`,
+		`Command: ${applyArgv(prepared).join(" ")}`,
 		`Installer: ${prepared.installer}, in ${show(prepared.cwd)}`,
 		"",
 		`Planned changes: ${counts}; ${prepared.unchanged} managed links unchanged.`,
-		...listed(prepared.operations.map(describe)),
 	];
+	if (prepared.workspace) {
+		let index = 0;
+		for (const member of prepared.workspace.members) {
+			lines.push(`${member.name} at ${member.head.slice(0, 12)} in ${show(member.root)} (${member.count} changes)`,
+				...prepared.operations.slice(index, index + member.count).map(describe));
+			index += member.count;
+		}
+		lines.push("Excluded:", ...prepared.workspace.excluded.map(({ name, reason }) => `  ${name}: ${safeDisplay(reason)}`),
+			"Sequential, not atomic: stops at first failure. Earlier changes remain. No rollback or restart.");
+	} else lines.push(...listed(prepared.operations.map(describe)));
 	if (uncommitted.length) lines.push("", `Uncommitted Git changes at replaced or removed paths (${uncommitted.length}); approving overwrites them:`, ...listed(uncommitted.map(describe)));
 	lines.push("", "Destinations:", ...prepared.destinations.map((destination) =>
 		`  ${show(destination.path)} (${destination.exists ? "exists" : "missing"}): ${destination.worktree ? `Git worktree ${show(destination.worktree)}` : "non-Git folder"}`));
@@ -274,7 +338,8 @@ export function plannedApplyReceiptBase(prepared: PreparedPlannedApply): Omit<Pl
 		cwd: prepared.cwd,
 		installer: prepared.installer,
 		sha256: prepared.sha256,
-		argv: applyArgv(prepared.sha256),
+		argv: applyArgv(prepared),
+		...(prepared.workspace ? { workspace: prepared.workspace, workspacePlan: workspaceFingerprint(prepared) } : {}),
 		worktrees: prepared.worktrees,
 		folders: prepared.folders.map((folder) => folder.path),
 		operations: operationCounts(prepared.operations),
@@ -287,7 +352,7 @@ export async function recheckPlannedApply(prepared: PreparedPlannedApply, depend
 		if (await realpath(prepared.cwd) !== prepared.cwd) return "The working directory changed after confirmation";
 		if (JSON.stringify(await bindRepository(prepared.cwd, signal)) !== JSON.stringify(prepared.repository)) return "The installer's repository changed after confirmation";
 		if (await resolveExecutable("make", dependencies.env ?? process.env) !== prepared.executable) return "The make executable changed after confirmation";
-		const current = await inspectPlan(prepared.cwd, prepared.repository, prepared.executable, dependencies, signal);
+		const current = await inspectPlan(prepared.cwd, prepared.repository, prepared.executable, dependencies, signal, !!prepared.workspace);
 		if (current.sha256 !== prepared.sha256) return "The apply plan changed after confirmation";
 		const scope = (plan: InspectedPlan) => JSON.stringify([plan.destinations, plan.folders, plan.uncommitted]);
 		if (scope(current) !== scope(prepared)) return "A destination's ownership or Git state changed after confirmation";
@@ -301,11 +366,12 @@ export async function recheckPlannedApply(prepared: PreparedPlannedApply, depend
 export async function executePlannedApply(prepared: PreparedPlannedApply, options: { signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {}): Promise<PlannedApplyReceipt> {
 	const { schemaVersion: _schema, writes: _writes, sha256: _sha256, ...run } = await executeAdminRun({
 		purpose: prepared.purpose, cwd: prepared.cwd, repository: prepared.repository, writes: [], destructive: [], timeoutMs: prepared.timeoutMs,
-		command: { kind: "argv", executable: prepared.executable, argv: applyArgv(prepared.sha256) },
+		command: { kind: "argv", executable: prepared.executable, argv: applyArgv(prepared) },
 	}, options);
 	const receipt: PlannedApplyReceipt = { ...plannedApplyReceiptBase(prepared), ...run };
 	if (run.status === "ok") {
-		const settled = await runPlan(prepared.executable, prepared.cwd, options.env ?? process.env).then((bytes) => parsePlan(bytes).operations.length === 0, () => undefined);
+		const settled = await runPlan(prepared.executable, prepared.cwd, options.env ?? process.env, options.signal, !!prepared.workspace)
+			.then((bytes) => parsePlan(bytes, prepared.workspace ? prepared.repository : undefined).operations.length === 0).catch(() => undefined);
 		if (settled !== undefined) receipt.settled = settled;
 	}
 	try {
