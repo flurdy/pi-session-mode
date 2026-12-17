@@ -246,11 +246,8 @@ try {
 	assert.equal(results[0].isError, false);
 	await lazy.roots([repos.api]);
 	assert.equal((await lazy.snapshot()).saved.data.scope.kind, "roots");
-	const dirtyRelease = await lazy.turn("lazy-dirty-release", [{ name: "release_scopes", arguments: {} }]);
-	assert.equal(dirtyRelease[0].isError, true); assert.match(JSON.stringify(dirtyRelease[0].result), /dirty worktrees/);
-	await lazy.roots([repos.api]);
-	const released = receipt((await lazy.turn("lazy-release", [{ name: "release_scopes", arguments: { allowDirty: true, reason: "disposable fixture file" } }]))[0]);
-	assert.deepEqual(released.released, [repos.api]);
+	const released = receipt((await lazy.turn("lazy-release", [{ name: "release_scopes", arguments: {} }]))[0]);
+	assert.deepEqual(released.released, [repos.api]); assert.deepEqual(released.dirty, [repos.api]); assert.match(released.warning, /changes remain on disk/);
 	await lazy.roots([]);
 	assert.deepEqual((await lazy.snapshot()).saved.data, { version: 4, mode: "implement", scope: { kind: "lazy", originCwd: work } });
 	await lazy.send("prompt", { message: "/fixture-reload" });
@@ -273,7 +270,7 @@ try {
 	await lazy.roots([repos.api]);
 	assert.deepEqual((await lazy.snapshot()).saved.data.scope.roots, [repos.api]);
 	await lazy.stop();
-	console.log("Lazy RPC PASS: fresh start holds no lease, first native write takes only its member, dirty release refusal, explicit release to v4 lazy, reload stays lazy, shell mutation outside worktrees refused, shell-first contention stopped, then shell-first acquisition of its cd target.");
+	console.log("Lazy RPC PASS: fresh start holds no lease, first native write takes only its member, dirty release with a warning to v4 lazy, reload stays lazy, shell mutation outside worktrees refused, shell-first contention stopped, then shell-first acquisition of its cd target.");
 	if (handoffHome) {
 		const input = handoffRequest("guarded-plan");
 		const saved = receipt((await first.turn("handoff-plan", [input]))[0]);

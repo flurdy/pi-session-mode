@@ -774,6 +774,40 @@ test("release_scopes returns completed member roots to lazy so another session c
 	assert.deepEqual(restored.acquired, []);
 }));
 
+test("release_scopes releases multiple dirty roots together, leaves their Git state untouched and lets another session acquire them", async () => fixture(async (root, start) => {
+	const api = join(root, "api"), web = join(root, "web");
+	const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
+	await writeFile(join(api, "tracked.ts"), "one\n"); await writeFile(join(api, "partial.ts"), "one\n");
+	git(api, "add", "."); git(api, "commit", "-qm", "base");
+	await writeFile(join(api, "tracked.ts"), "pre-existing edit\n");
+	await writeFile(join(api, "partial.ts"), "committed part\n"); git(api, "commit", "-qm", "partial", "--", "partial.ts");
+	await writeFile(join(api, "staged.ts"), "staged\n"); git(api, "add", "staged.ts");
+	await writeFile(join(web, "untracked.ts"), "new\n");
+	const gitState = (cwd: string) => [git(cwd, "status", "--porcelain=v2", "-z", "--untracked-files=all"), git(cwd, "stash", "list"), git(cwd, "ls-files", "-s"), git(cwd, "log", "--format=%H", "--all")];
+	const before = [gitState(api), gitState(web)];
+
+	const a = await start({ lazy: true }), b = await start({ lazy: true });
+	a.pi.exec = async (command: string, args: string[]) => {
+		try { return { code: 0, stdout: execFileSync(command, args, { encoding: "utf8" }), stderr: "" }; }
+		catch (error) { return { code: (error as { status?: number }).status ?? 1, stdout: "", stderr: "" }; }
+	};
+	assert.equal(await a.tool("write", { path: "api/next", content: "x" }), undefined);
+	assert.equal(await a.tool("write", { path: "web/next", content: "x" }), undefined);
+	assert.deepEqual(a.controller.roots, [api, web]);
+	await a.pi.handlers.get("agent_settled")?.({}, a.ctx);
+	assert.deepEqual(a.controller.roots, [api, web], "settling never releases automatically");
+	assert.equal((await b.tool("write", { path: "api/other", content: "y" }))?.block, true);
+
+	const released = await a.release();
+	const warning = `Released dirty worktrees ${JSON.stringify([api, web])}: uncommitted changes remain on disk and other sessions can now acquire these worktrees.`;
+	assert.deepEqual(released, { status: "released", released: [api, web], dirty: [api, web], warning, files: [], folders: [], checkpoint: "saved" });
+	assert.ok(a.notices.includes(warning));
+	assert.equal(a.controller.state, "lazy");
+	assert.deepEqual([gitState(api), gitState(web)], before, "working files, index, stashes and refs are unchanged");
+	assert.equal(await b.tool("write", { path: "api/other", content: "y" }), undefined);
+	assert.deepEqual(b.controller.roots, [api]);
+}));
+
 test("lazy intent composes with exact-file grants across release and restoration", async () => fixture(async (root, start) => {
 	const file = join(dirname(root), `${basename(root)}-lazy-config.json`);
 	const session = await start({});
