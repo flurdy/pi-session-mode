@@ -767,6 +767,7 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 		promptSnippet: "Run one confirmed administrative script or command outside held worktrees",
 		promptGuidelines: [
 			"Use run_admin for administrative or installation work whose effects fall outside held worktrees, such as migrating or linking files under ~/.agents. Never hand terminal commands back to the user or take an unrelated repository lease (by /implement, a native edit or a shell mutation) to run them instead.",
+			"Use ordinary Bash, not run_admin, for permitted read-only checks and user-requested playback of existing local files (e.g. ffplay). An input outside a worktree is not a reason to declare its folder in writes.",
 			"Prefer a short inspectable bash script (at most 30 lines and 4 KiB; longer or repeated work belongs in a committed script or Make target run through argv), and declare every non-Git folder it changes in writes. For repository recipes use argv with cwd set to the clean recipe directory, never make -C.",
 			"Declared run_admin folders may contain copied repositories (backups): they are disclosed in the dialog and refused only while another live session holds one. Declare the real folders; never omit a folder or restructure data to avoid the check.",
 			"The native dialog is the user's approval of exactly that command once. Never retry a refused, stale, failed or interrupted run automatically; report it.",

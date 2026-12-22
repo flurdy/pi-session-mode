@@ -17,7 +17,7 @@ type Handler = (event: any, context: any) => unknown;
 class FakePi {
 	readonly handlers = new Map<string, Handler[]>();
 	readonly commands = new Map<string, { handler: Handler }>();
-	readonly tools = new Map<string, { execute: (...args: any[]) => Promise<any> }>();
+	readonly tools = new Map<string, { promptGuidelines?: string[]; execute: (...args: any[]) => Promise<any> }>();
 	readonly appended: Array<{ type: string; data: unknown }> = [];
 	readonly activeToolHistory: string[][] = [];
 	readonly execCalls: string[][] = [];
@@ -1201,6 +1201,7 @@ test("lazy sessions keep the guarded shell boundary and fixed-destination except
 	}
 	for (const event of [
 		{ toolName: "bash", input: { command: "git status" } },
+		{ toolName: "bash", input: { command: "ffplay -nodisp -autoexit ~/Downloads/preview.mp3" } },
 		{ toolName: "save_handoff", input: {} },
 		{ toolName: "publish_commit", input: { action: "confirm", root: "/repo", commit: "abcdef1" } },
 	]) assert.deepEqual(await pi.emit("tool_call", ctx, event), [undefined], event.toolName);
@@ -1829,6 +1830,8 @@ test("agent guidance offers run_admin and folder grants instead of terminal hand
 	const lazy = harness([]);
 	const lazyContext = realContext([]);
 	await lazy.pi.emit("session_start", lazyContext);
+	const guidelines = lazy.pi.tools.get("run_admin")!.promptGuidelines!.join("\n");
+	assert.match(guidelines, /Bash, not run_admin, for .*read-only.*playback/i);
 	const lazyPrompt = await promptOf(lazy.pi, lazyContext);
 	for (const pattern of [/run_admin/, /never hand terminal commands back to the user/i, /\/grant-folder/, /Folder grants: \[\]/, /recognized shell mutation acquires/i, /unrelated repository lease/]) assert.match(lazyPrompt, pattern);
 	const implement = harness();
