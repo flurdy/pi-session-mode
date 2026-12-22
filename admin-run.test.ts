@@ -122,7 +122,8 @@ test("prepare refuses unsupported shapes before any dialog", async () => {
 		const cases: [Partial<AdminRunRequest>, RegExp][] = [
 			[{ script: undefined, argv: undefined }, /exactly one/i],
 			[{ script: "true", argv: ["true"] }, /exactly one/i],
-			[{ script: "echo x\n".repeat(201) }, /200 lines/],
+			[{ script: "echo x\n".repeat(31) }, /30 lines.*Make target/],
+			[{ script: `echo ${"x".repeat(4096)}` }, /4 KiB.*Make target/],
 			[{ script: "git push origin main" }, /Git/],
 			[{ script: "bash -c \"git commit -m x\"" }, /Git/],
 			[{ script: "make beads-sync" }, /remote|publication/i],

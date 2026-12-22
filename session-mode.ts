@@ -767,7 +767,7 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 		promptSnippet: "Run one confirmed administrative script or command outside held worktrees",
 		promptGuidelines: [
 			"Use run_admin for administrative or installation work whose effects fall outside held worktrees, such as migrating or linking files under ~/.agents. Never hand terminal commands back to the user or take an unrelated repository lease (by /implement, a native edit or a shell mutation) to run them instead.",
-			"Prefer a short inspectable bash script, and declare every non-Git folder it changes in writes. For repository recipes use argv with cwd set to the clean recipe directory, never make -C.",
+			"Prefer a short inspectable bash script (at most 30 lines and 4 KiB; longer or repeated work belongs in a committed script or Make target run through argv), and declare every non-Git folder it changes in writes. For repository recipes use argv with cwd set to the clean recipe directory, never make -C.",
 			"Declared run_admin folders may contain copied repositories (backups): they are disclosed in the dialog and refused only while another live session holds one. Declare the real folders; never omit a folder or restructure data to avoid the check.",
 			"The native dialog is the user's approval of exactly that command once. Never retry a refused, stale, failed or interrupted run automatically; report it.",
 			"run_admin refuses Git mutations, publication and remote synchronization: use /implement, publish_commit or the dedicated workflow instead.",
@@ -777,7 +777,7 @@ export function registerSessionMode(pi: ExtensionAPI, dependencies: SessionModeD
 			purpose: Type.String({ minLength: 1, maxLength: 300, description: "One-line reason shown in the confirmation" }),
 			cwd: Type.String({ maxLength: 4096, description: "Absolute working directory; a repository-backed cwd must be clean" }),
 			writes: Type.Array(Type.String({ maxLength: 4096 }), { minItems: 1, maxItems: 16, description: "Non-Git folders the run is expected to change; leased for coordination, not confinement" }),
-			script: Type.Optional(Type.String({ maxLength: 16_384, description: "Bash script, at most 200 lines, run with bash --noprofile --norc -c" })),
+			script: Type.Optional(Type.String({ maxLength: 4096, description: "Bash script, at most 30 lines, run with bash --noprofile --norc -c" })),
 			argv: Type.Optional(Type.Array(Type.String({ maxLength: 4096 }), { minItems: 1, maxItems: 32, description: "Command and arguments, run without a shell" })),
 			timeoutSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 900, description: "Deadline; default 120" })),
 		}, { additionalProperties: false }),

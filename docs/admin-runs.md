@@ -50,7 +50,7 @@ Folder grants persist in a v5 selection record after a v1 plan checkpoint, and r
 | `purpose` | One-line reason, 1–300 characters, shown in the dialog. |
 | `cwd` | Absolute working directory. |
 | `writes` | 1–16 non-Git folders the run is expected to change. Nested declarations collapse to the outermost folder. |
-| `script` | A bash script, at most 200 lines and 16 KiB, run as `bash --noprofile --norc -c <bytes>`. |
+| `script` | A bash script, at most 30 lines and 4 KiB, run as `bash --noprofile --norc -c <bytes>`. Longer scripts are refused because a wall of text is not reviewed; put longer or repeated work in a committed script or Make target and run it through `argv`. |
 | `argv` | A command and arguments, run without a shell. Exactly one of `script` or `argv` is required. |
 | `timeoutSeconds` | Deadline from 1 to 900 seconds; default 120. |
 

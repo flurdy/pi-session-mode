@@ -10,8 +10,8 @@ import { isWithin } from "./path.ts";
 import { adminRunRefusal, destructiveCommandLines, invokedCommand } from "./policy.ts";
 import { safeDisplay } from "./scope.ts";
 
-export const ADMIN_MAX_SCRIPT_BYTES = 16 * 1024;
-export const ADMIN_MAX_SCRIPT_LINES = 200;
+export const ADMIN_MAX_SCRIPT_BYTES = 4 * 1024;
+export const ADMIN_MAX_SCRIPT_LINES = 30;
 export const ADMIN_MAX_ARGS = 32;
 export const ADMIN_DEFAULT_TIMEOUT_SECONDS = 120;
 export const ADMIN_MAX_TIMEOUT_SECONDS = 900;
@@ -179,8 +179,8 @@ export async function prepareAdminRun(request: AdminRunRequest, dependencies: Ad
 	let command: AdminCommand, inspected: string;
 	if (hasScript) {
 		const script = request.script!;
-		if (!script.trim() || script.includes("\0") || Buffer.byteLength(script) > ADMIN_MAX_SCRIPT_BYTES) refuse(`Expected a non-empty script of at most ${ADMIN_MAX_SCRIPT_BYTES / 1024} KiB`);
-		if (script.split("\n").length > ADMIN_MAX_SCRIPT_LINES) refuse(`Scripts are limited to ${ADMIN_MAX_SCRIPT_LINES} lines; keep them short and inspectable`);
+		if (!script.trim() || script.includes("\0") || Buffer.byteLength(script) > ADMIN_MAX_SCRIPT_BYTES) refuse(`Expected a non-empty script of at most ${ADMIN_MAX_SCRIPT_BYTES / 1024} KiB; put longer or repeated work in a committed script or Make target and run it through argv`);
+		if (script.split("\n").length > ADMIN_MAX_SCRIPT_LINES) refuse(`Scripts are limited to ${ADMIN_MAX_SCRIPT_LINES} lines so the approval stays reviewable; put longer or repeated work in a committed script or Make target and run it through argv`);
 		command = { kind: "script", shell: await resolveExecutable("bash", env), script, sha256: createHash("sha256").update(script).digest("hex") };
 		inspected = script;
 	} else {
