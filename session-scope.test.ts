@@ -706,6 +706,22 @@ test("lazy shell acquisition keeps blocks for non-repository targets, dedicated 
 	assert.deepEqual(session.controller.roots, [join(root, "api")]);
 }));
 
+test("local updates of a tool-named Beads store need no lease while another session holds the source", async () => fixture(async (root, start) => {
+	await start(IMPLICIT_CWD);
+	const session = await start({});
+	session.setSelect(choose(STOP));
+	const store = join(root, "Cargo");
+	for (const command of [
+		`bd -C ${store} update fixture-1 --status open --notes "Returned to queue" --json`,
+		`bd -C ${store} update fixture-1 --status=open --append-notes "Returned to queue" --json`,
+	]) assert.equal(await session.tool("bash", { command }), undefined, command);
+	assert.deepEqual(session.acquired, []);
+	assert.deepEqual(session.selections, []);
+	assert.equal(session.controller.state, "lazy");
+	const write = await session.tool("write", { path: "source", content: "x" });
+	assert.match(write.reason, /held by another live session/);
+}));
+
 test("exact make beads-sync asks one native confirmation in plan, lazy and implement sessions and takes no lease", async () => fixture(async (root, start) => {
 	const lazy = await start({});
 	assert.equal(await lazy.tool("bash", { command: "make beads-sync" }), undefined);

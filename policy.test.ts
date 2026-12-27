@@ -249,6 +249,32 @@ test("local triage does not exempt chained or shell-wrapped source and destructi
 	}
 });
 
+test("a Beads store path named like a tool is an operand, not a command", () => {
+	for (const command of [
+		"bd -C /abs/Cargo update fixture-1 --status open --notes \"Returned to queue\" --json",
+		"bd --sandbox -C /abs/cargo update fixture-1 --status=open --append-notes note",
+		"bd --directory=/abs/npm update fixture-1 --status open",
+		"bd -C /abs/cleanup update fixture-1 --status open",
+		"bd -C /abs/cargo update fixture-1 --status open && bd -C /abs/cargo update fixture-2 --status open",
+	]) {
+		assert.equal(guardedToolBlockReason("bash", { command }), undefined, command);
+	}
+	for (const command of [
+		"cargo update",
+		"bd -C /abs/cargo update fixture-1 --status open; cargo update",
+		"bd -C /abs/cargo update fixture-1 --status open > tracked.txt",
+		"bd -C /abs/cargo delete fixture-1",
+		"bd -C /abs/cargo dolt push",
+		'bd -C "/abs/store" delete fixture-1',
+		"bd -C '/abs/store' purge",
+		"bd -C $(rm -rf x) update fixture-1",
+		"bd -C {/abs/store,delete} fixture-1",
+		"bd -C /abs/store\"\" delete fixture-1",
+	]) {
+		assert.match(guardedToolBlockReason("bash", { command }) ?? "", /blocked/, command);
+	}
+});
+
 test("guarded workspace synchronization blocks mutations but permits previews and prose", () => {
 	for (const command of [
 		"make beads-sync", "gmake -C /workspace beads-sync", "make 'beads-sync'",

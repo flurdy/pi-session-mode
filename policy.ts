@@ -71,6 +71,10 @@ const BEADS_DESTRUCTIVE_OR_REMOTE =
 	/\bbd\b[^\n;&|]*(?:\bdelete\b|\bpurge\b|\bmigrate\b|\bcleanup\b|\bdolt\s+(?:push|pull|fetch|reset|checkout|merge|remote)\b)/i;
 const SYSTEM_MUTATION =
 	/\b(?:sudo|su|kill|pkill|killall|reboot|shutdown)\b|\b(?:systemctl|service)\s+(?:\S+\s+)?(?:start|stop|restart|enable|disable)\b/i;
+// The directory after a leading `bd -C` is never run: /abs/cargo before `update` is not `cargo update`.
+// Only a plain literal operand qualifies, and it must be replaced before quoted text is blanked.
+const BD_DIRECTORY_OPERAND =
+	/((?:^|[;&|\n])[ \t]*bd(?:[ \t]+(?:--sandbox|--json|--readonly|--quiet|-q))*[ \t]+(?:-C[ \t]+|--directory(?:=|[ \t]+)))[A-Za-z0-9_./~@+:,-]+(?=\s|$)/g;
 export const MAX_PARALLEL_DEPTH = 4;
 const MAX_INSPECTION_DEPTH = 4;
 export const SAFE_PARALLEL_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -609,7 +613,7 @@ function isObviousMutationAtDepth(command: string, depth: number): boolean {
 	const payloads = constantShellPayloads(command);
 	if (payloads.length > 0 && depth >= MAX_INSPECTION_DEPTH) return true;
 	if (payloads.some((payload) => isObviousMutationAtDepth(payload, depth + 1))) return true;
-	const inspectable = withoutQuotedText(unquoteGitGlobalOptionValues(command))
+	const inspectable = withoutQuotedText(unquoteGitGlobalOptionValues(command.replace(BD_DIRECTORY_OPERAND, "$1.")))
 		.replace(DISCARDED_OUTPUT_REDIRECT, " ")
 		.replace(FILE_DESCRIPTOR_DUPLICATION, " ");
 	return (
